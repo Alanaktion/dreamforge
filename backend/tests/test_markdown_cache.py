@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -163,11 +164,26 @@ def test_a_file_changed_during_a_scan_forces_the_next_one(admin, env, monkeypatc
     shell = f"/api/projects/{project_id}/shell"
     admin.get(shell)
     metadata = folder(env, project_id) / "metadata.json"
+    created = json.loads(metadata.read_text())
+    metadata.unlink()
     original_sync = entities.sync_project_metadata
 
     def sync_then_edit(db, project):
-        original_sync(db, project)
-        metadata.write_text(metadata.read_text() + " ")
+        original_sync(db, project)  # writes metadata.json from the database
+        field = {
+            "id": "field-mood",
+            "projectId": project_id,
+            "entityType": "character",
+            "key": "mood",
+            "label": "Mood",
+            "fieldType": "text",
+            "refEntityType": None,
+            "placeholder": None,
+            "required": False,
+            "sortOrder": 0,
+        }
+        edited = {**created, "fields": [*created["fields"], field]}
+        metadata.write_text(json.dumps(edited))
 
     monkeypatch.setattr(entities, "sync_project_metadata", sync_then_edit)
     assert admin.post(f"/api/projects/{project_id}/sync").status_code == 200
@@ -178,3 +194,5 @@ def test_a_file_changed_during_a_scan_forces_the_next_one(admin, env, monkeypatc
     admin.get(shell)
     admin.get(shell)
     assert scans == [1]
+    fields = admin.get(f"/api/projects/{project_id}/fields").json()
+    assert [f["key"] for f in fields] == ["mood"]
