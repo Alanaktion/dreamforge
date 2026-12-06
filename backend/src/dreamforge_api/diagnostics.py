@@ -14,6 +14,8 @@ _lock = threading.Lock()
 
 def report_file_problem(path: Path | str, message: str | None = None) -> None:
     """Record a problem with ``path``, or clear it when ``message`` is None."""
+    if not message and not _problems:
+        return
     key = str(Path(path).resolve())
     with _lock:
         if message:

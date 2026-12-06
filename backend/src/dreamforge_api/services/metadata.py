@@ -10,6 +10,7 @@ from this project's id, so two copies of one project never collide.
 import hashlib
 import json
 from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ def _camel(name: str) -> str:
     return head + "".join(part.title() for part in rest)
 
 
+@cache
 def _columns(model: type[SQLModel]) -> list[tuple[str, str]]:
     """(attribute, JSON key) pairs. Keys match the old Drizzle property names."""
     return [(a.key, _camel(a.columns[0].name)) for a in inspect(model).mapper.column_attrs]
@@ -100,6 +102,7 @@ def sync_project_metadata(db: Session, project: Project) -> None:
         for model in (ImageEntityLink, *(m for m in TABLES.values() if m is not ImageEntityLink)):
             db.exec(delete(model).where(col(model.project_id) == project.id))
         for key, model in TABLES.items():
+            batches: dict[tuple[str, ...], list[dict[str, Any]]] = {}
             for source in data[key]:
                 if not isinstance(source, dict):
                     raise ValueError(f"Invalid {key} row")
@@ -158,8 +161,11 @@ def sync_project_metadata(db: Session, project: Project) -> None:
                                 for link in meta["imageLinks"]
                             ]
                         row["metadata"] = json.dumps(meta, separators=(",", ":"))
-                # Core inserts: the session may still hold ORM copies of the deleted rows.
-                db.exec(insert(model).values(**_values(model, row)))
+                values = _values(model, row)
+                batches.setdefault(tuple(values), []).append(values)
+            # Core inserts: the session may still hold ORM copies of the deleted rows.
+            for batch in batches.values():
+                db.exec(insert(model), params=batch)
         db.flush()
     except Exception as cause:
         db.rollback()
