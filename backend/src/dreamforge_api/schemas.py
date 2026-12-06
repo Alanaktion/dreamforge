@@ -871,10 +871,20 @@ class CsvImport(Model):
     rows: Annotated[list[CsvRow], Field(max_length=5000)]
 
 
+class CsvImportProblem(Model):
+    """One row the import skipped. ``row`` counts the header as line 1; ``field`` is the
+    entity field at fault (the browser maps it back to the CSV column), when there is one."""
+
+    row: int
+    name: str
+    field: str | None = None
+    message: str
+
+
 class CsvImportResult(Model):
     created: int
     updated: int
-    errors: list[str]
+    errors: list[CsvImportProblem]
 
 
 class BackupOut(Model):

@@ -2,6 +2,7 @@ import {
   buildGridColumns,
   defaultVisibleKeys,
   normalizePastedValue,
+  pasteProblem,
   parseClipboardGrid,
   sortRows
 } from '../entityGrid';
@@ -90,5 +91,15 @@ describe('normalizePastedValue', () => {
 
   it('passes text and tags through trimmed', () => {
     expect(normalizePastedValue(col('traits'), ' a, b ')).toBe('a, b');
+  });
+});
+
+describe('pasteProblem', () => {
+  it('says why a pasted value was refused', () => {
+    expect(pasteProblem(col('status'), 'done-ish')).toBe(
+      '"done-ish" is not a status. Use Draft, In Progress, Complete.'
+    );
+    expect(pasteProblem(col('age'), 'old')).toBe('"old" is not a number.');
+    expect(pasteProblem(col('alive'), 'maybe')).toBe('"maybe" is not yes or no.');
   });
 });

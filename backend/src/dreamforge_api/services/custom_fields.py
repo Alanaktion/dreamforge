@@ -7,8 +7,11 @@ from sqlmodel import Session, col, select
 
 from ..models import CustomFieldDef, Project
 from ..utils import generate_id
+from .entities import RESERVED_KEYS
 from .metadata import with_project_metadata
 
+# Keys every entity has; a custom field cannot use them.
+BUILTIN_KEYS = RESERVED_KEYS | {"name", "status", "tags"}
 FIELD_TYPES = ("text", "textarea", "number", "tags", "markdown", "entityRef", "boolean", "date")
 
 

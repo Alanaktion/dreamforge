@@ -9,6 +9,7 @@ import csv
 import io
 from typing import Any
 
+from fastapi import HTTPException
 from sqlmodel import Session
 
 from ..models import Project
@@ -118,12 +119,16 @@ def import_rows(
     by_id = {e["id"]: e for e in existing}
     by_name = {e["name"].lower(): e for e in existing}
     created = updated = 0
-    errors: list[str] = []
+    errors: list[dict[str, Any]] = []
+
+    def problem(line: int, name: str, message: str, field: str | None = None) -> None:
+        errors.append({"row": line, "name": name, "field": field, "message": message})
+
     for index, row in enumerate(rows):
         line = index + 2
         name = row["name"].strip()
         if not name:
-            errors.append(f"Row {line}: missing name")
+            problem(line, "", "The name is empty. Every row needs a name.", "name")
             continue
         fields = {
             k: v
@@ -135,7 +140,12 @@ def import_rows(
         status = row.get("status")
         if status:
             if status not in ENTITY_STATUSES:
-                errors.append(f"Row {line}: unknown status {status!r}")
+                problem(
+                    line,
+                    name,
+                    f"{status!r} is not a status. Use Draft, In Progress (wip) or Complete.",
+                    "status",
+                )
                 continue
             fields["status"] = status
         # An id from another project (or a deleted entity) falls back to the name.
@@ -157,5 +167,7 @@ def import_rows(
             by_name[result["name"].lower()] = result
         except Exception as cause:  # one bad row must not stop the rest
             db.rollback()
-            errors.append(f"Row {line}: {cause}")
+            action = "update" if match is not None else "create"
+            reason = cause.detail if isinstance(cause, HTTPException) else str(cause)
+            problem(line, name, f"Could not {action} this entity: {reason or 'unknown error'}")
     return {"created": created, "updated": updated, "errors": errors}

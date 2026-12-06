@@ -31,10 +31,17 @@ export interface CsvRow {
   fields: Record<string, FieldValue>;
 }
 
+export interface CsvImportError {
+  row: number;
+  name: string;
+  field: string | null;
+  message: string;
+}
+
 export interface CsvImportResult {
   created: number;
   updated: number;
-  errors: string[];
+  errors: CsvImportError[];
 }
 
 export function importCsvRows(projectId: string, route: string, rows: CsvRow[]) {

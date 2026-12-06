@@ -3,13 +3,39 @@
 // cookie (HttpOnly, SameSite=Lax) travels with them.
 import { error } from '@sveltejs/kit';
 
+/** One FastAPI validation problem: where it is (e.g. ["rows", 3, "name"]) and what. */
+export interface ValidationIssue {
+  loc: (string | number)[];
+  msg: string;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
-    message: string
+    message: string,
+    /** The validation problems behind a 422, so a page can point at the bad input. */
+    public issues: ValidationIssue[] = []
   ) {
     super(message);
   }
+}
+
+/** "fieldType" or "ref_entity_type" as "Field type" / "Ref entity type". */
+function humanize(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function issues(payload: unknown): ValidationIssue[] {
+  const value = (payload as { detail?: unknown } | null)?.detail;
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((v) => v && typeof v.msg === 'string')
+    .map((v) => ({ loc: Array.isArray(v.loc) ? v.loc : [], msg: v.msg }));
 }
 
 type Fetch = typeof fetch;
@@ -24,8 +50,15 @@ export interface ApiOptions {
 function detail(payload: unknown, status: number): string {
   const value = (payload as { detail?: unknown } | null)?.detail;
   if (typeof value === 'string') return value;
-  // FastAPI validation errors: [{ msg, loc }, ...]
-  if (Array.isArray(value) && value[0]?.msg) return String(value[0].msg);
+  // FastAPI validation errors: [{ msg, loc }, ...]. Name the input at fault, so "String
+  // should have at most 1000 characters" says which one.
+  const [first] = issues(payload);
+  if (first) {
+    const field = [...first.loc]
+      .reverse()
+      .find((part) => typeof part === 'string' && part !== 'body');
+    return field ? `${humanize(String(field))}: ${first.msg}` : first.msg;
+  }
   return status >= 500 ? 'Something went wrong. Try again.' : 'Request failed';
 }
 
@@ -38,7 +71,8 @@ export async function api<T = unknown>(path: string, options: ApiOptions = {}): 
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {})
   });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(response.status, detail(payload, response.status));
+  if (!response.ok)
+    throw new ApiError(response.status, detail(payload, response.status), issues(payload));
   return payload as T;
 }
 
