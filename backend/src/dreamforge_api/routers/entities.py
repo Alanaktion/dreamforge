@@ -418,8 +418,14 @@ def palette(project_id: str, auth: CurrentAuth, db: Db):
     return {"entities": _index(db, project_id), "stories": story_list, "scenes": scene_list}
 
 
-def reindex(project_id: str) -> None:
-    """Rebuild the index in a write transaction of its own, so GET requests can call it."""
+def reindex(project_id: str, *, force: bool = False) -> None:
+    """Rebuild the index in a write transaction of its own, so GET requests can call it.
+    Without ``force`` it is skipped while no project file changed since the last scan."""
+    if not force:
+        with Session(get_engine()) as reader:
+            project = reader.get(Project, project_id)
+            if project is not None and service.index_is_current(project):
+                return
     with Session(get_engine(write=True)) as writer:
         writer.connection()  # BEGIN IMMEDIATE now, before scan_project takes the project lock
         project = writer.get(Project, project_id)
@@ -431,5 +437,5 @@ def reindex(project_id: str) -> None:
 def sync(project_id: str, auth: CurrentAuth, db: Db):
     _editor(db, project_id, auth)
     db.rollback()  # release this request's write lock; reindex takes its own
-    reindex(project_id)
+    reindex(project_id, force=True)
     return {}

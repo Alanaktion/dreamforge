@@ -8,9 +8,13 @@ core schema instead. The dumper also indents block sequences and writes multi-li
 as literal blocks, like the old output, so files don't churn when they are re-saved.
 """
 
+import hashlib
 import logging
 import math
+import os
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +37,7 @@ from .utils import is_safe_path_segment
 log = logging.getLogger(__name__)
 
 MAX_ALIASES = 50  # same cap as the old parser, against alias "billion laughs" files
+MAX_MERGED_KEYS = 10_000  # merge keys (<<) can double a mapping per alias, under the cap
 
 
 class Core12Resolver(BaseResolver):
@@ -63,6 +68,11 @@ Core12Resolver.add_implicit_resolver(
 
 
 class Core12Constructor(SafeConstructor):
+    def flatten_mapping(self, node):
+        super().flatten_mapping(node)  # flattens nested merges through this override too
+        if len(node.value) > MAX_MERGED_KEYS:
+            raise yaml.YAMLError("Too many merged keys in frontmatter")
+
     def construct_yaml_int(self, node):
         value = str(self.construct_scalar(node))
         if value.startswith("0o"):
@@ -145,7 +155,43 @@ class Dumper(_Emitter, Serializer, _Representer, Core12Resolver):
         Core12Resolver.__init__(self)
 
 
+try:
+    from yaml.cyaml import CParser
+except ImportError:  # PyYAML built without libyaml
+    CParser = None
+
+if CParser is not None:
+
+    class FastLoader(CParser, Core12Constructor, Core12Resolver):
+        """libyaml's parser with the same constructor and resolver: about ten times faster.
+        It cannot cap aliases, so text that holds any alias takes ``Loader`` instead."""
+
+        def __init__(self, stream):
+            CParser.__init__(self, stream)
+            Core12Constructor.__init__(self)
+            Core12Resolver.__init__(self)
+
+
+def _has_alias(text: str) -> bool:
+    if "*" not in text:
+        return False
+    parser = FastLoader(text)
+    try:
+        while parser.check_event():
+            if isinstance(parser.get_event(), AliasEvent):
+                return True
+        return False
+    finally:
+        parser.dispose()
+
+
 def load_yaml(text: str) -> Any:
+    if CParser is not None:
+        try:
+            if not _has_alias(text):
+                return yaml.load(text, Loader=FastLoader)  # noqa: S506 - safe, restricted
+        except yaml.YAMLError:
+            pass  # the pure-Python parser decides, and words the error
     return yaml.load(text, Loader=Loader)  # noqa: S506 - Loader is a safe, restricted loader
 
 
@@ -182,17 +228,78 @@ def serialize_markdown(frontmatter: dict[str, Any], body: str) -> str:
     return f"---\n{dump_yaml(values) if values else ''}---\n\n{body}"
 
 
-def read_markdown_file(path: Path) -> tuple[dict[str, Any], str] | None:
-    """The file's frontmatter and body, or None when it is missing or unreadable.
+# Parsed files, keyed by path and checked against the file's stat on every read, so an
+# edit made outside the app (which changes the inode or the mtime) is picked up. Callers
+# get copies; the cached values are never handed out to be mutated.
+_CACHE_SIZE = 50_000
+_cache: OrderedDict[str, tuple[tuple[int, ...], dict[str, Any], str, str]] = OrderedDict()
+_cache_lock = threading.Lock()
 
-    A file without a valid ``id`` is unreadable too: ids become path segments and URLs.
-    """
+
+def _signature(st: os.stat_result) -> tuple[int, ...]:
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _copy(value: Any, memo: dict[int, Any] | None = None) -> Any:
+    """A deep copy that keeps shared and recursive references shared, as YAML aliases make
+    them, instead of expanding them."""
+    if not isinstance(value, dict | list | set):
+        return value
+    if memo is None:
+        memo = {}
+    if id(value) in memo:
+        return memo[id(value)]
+    if isinstance(value, set):
+        memo[id(value)] = copied = set(value)
+        return copied
+    if isinstance(value, list):
+        memo[id(value)] = items = []
+        items.extend(_copy(v, memo) for v in value)
+        return items
+    memo[id(value)] = mapping = {}
+    for k, v in value.items():
+        mapping[k] = _copy(v, memo)
+    return mapping
+
+
+def clear_markdown_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def _cached(path: Path) -> tuple[dict[str, Any], str, str] | None:
+    key = str(path)
+    with _cache_lock:
+        entry = _cache.get(key)
+    if entry is None:
+        return None
     try:
-        frontmatter, body = parse_markdown(path.read_text("utf-8"))
+        current = _signature(os.stat(path))
+    except OSError:
+        return None
+    if current != entry[0]:
+        return None
+    with _cache_lock:
+        if key in _cache:
+            _cache.move_to_end(key)
+    return entry[1], entry[2], entry[3]
+
+
+def _load(path: Path) -> tuple[dict[str, Any], str, str] | None:
+    hit = _cached(path)
+    if hit is not None:
+        return hit
+    try:
+        with open(path, "rb") as handle:
+            before = _signature(os.fstat(handle.fileno()))
+            data = handle.read()
+            after = _signature(os.fstat(handle.fileno()))
+        # Universal newlines, as Path.read_text gives them.
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        frontmatter, body = parse_markdown(text)
         if not is_safe_path_segment(frontmatter.get("id")):
             raise MarkdownError("Missing or invalid id")
         report_file_problem(path)
-        return frontmatter, body
     except FileNotFoundError:
         report_file_problem(path)
         return None
@@ -200,6 +307,35 @@ def read_markdown_file(path: Path) -> tuple[dict[str, Any], str] | None:
         log.error("Cannot read Markdown: %s (%s)", path, cause)
         report_file_problem(path, _problem_message(cause))
         return None
+    revision = hashlib.sha256(data).hexdigest()
+    if before == after:
+        with _cache_lock:
+            _cache[str(path)] = (after, frontmatter, body, revision)
+            _cache.move_to_end(str(path))
+            while len(_cache) > _CACHE_SIZE:
+                _cache.popitem(last=False)
+    return frontmatter, body, revision
+
+
+def read_markdown_file(path: Path) -> tuple[dict[str, Any], str] | None:
+    """The file's frontmatter and body, or None when it is missing or unreadable.
+
+    A file without a valid ``id`` is unreadable too: ids become path segments and URLs.
+    """
+    loaded = _load(path)
+    return None if loaded is None else (_copy(loaded[0]), loaded[1])
+
+
+def read_markdown_entry(path: Path) -> tuple[dict[str, Any], str, str] | None:
+    """Like ``read_markdown_file``, plus the revision (the SHA-256 of the file's bytes)."""
+    loaded = _load(path)
+    return None if loaded is None else (_copy(loaded[0]), loaded[1], loaded[2])
+
+
+def markdown_file_id(path: Path) -> str | None:
+    """The id in the file's frontmatter, without copying the rest."""
+    loaded = _load(path)
+    return None if loaded is None else loaded[0]["id"]
 
 
 def _problem_message(cause: BaseException) -> str:

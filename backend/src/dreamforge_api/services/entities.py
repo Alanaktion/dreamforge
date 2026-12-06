@@ -12,6 +12,7 @@ Every read-modify-write of a project's files holds ``project_lock`` (see storage
 import json
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,7 +21,13 @@ from sqlalchemy import delete
 from sqlmodel import Session, col, select
 
 from ..diagnostics import report_file_problem
-from ..markdown import read_markdown_file, serialize_markdown, write_markdown_file
+from ..markdown import (
+    markdown_file_id,
+    read_markdown_entry,
+    read_markdown_file,
+    serialize_markdown,
+    write_markdown_file,
+)
 from ..models import Entity, Project
 from ..storage import assert_revision, file_revision, move_and_write_atomic, project_lock
 from ..utils import generate_id, is_safe_path_segment, iso_now
@@ -82,10 +89,8 @@ def unique_slug(base: Path, entity_type: str, name: str, exclude_id: str | None 
     slug = slugify(name).replace("/", "-") or "untitled"
     taken: set[str] = set()
     for file in _markdown_files(entity_dir(base, entity_type)):
-        if exclude_id:
-            md = read_markdown_file(file)
-            if md and md[0].get("id") == exclude_id:
-                continue
+        if exclude_id and markdown_file_id(file) == exclude_id:
+            continue
         taken.add(file.name.removesuffix(".md"))
     if slug not in taken:
         return slug
@@ -100,15 +105,20 @@ def resolve_entity_path(base: Path, entity_type: str, entity_id: str) -> Path | 
         return None
     directory = entity_dir(base, entity_type)
     for file in _markdown_files(directory):
-        md = read_markdown_file(file)
-        if md and md[0].get("id") == entity_id:
+        if markdown_file_id(file) == entity_id:
             return file
     fallback = directory / f"{entity_id}.md"
     return fallback if fallback.is_file() else None
 
 
 def _entity(
-    project_id: str, entity_type: str, file: Path, frontmatter: dict, body: str, fallback: str
+    project_id: str,
+    entity_type: str,
+    file: Path,
+    frontmatter: dict,
+    body: str,
+    fallback: str,
+    revision: str | None = None,
 ) -> dict[str, Any]:
     now = iso_now()
     tags = frontmatter.get("tags")
@@ -117,7 +127,7 @@ def _entity(
     created = frontmatter.get("created")
     modified = frontmatter.get("modified")
     return {
-        "revision": file_revision(file),
+        "revision": revision or file_revision(file),
         "id": frontmatter["id"],
         "project_id": project_id,
         "type": entity_type,
@@ -136,25 +146,37 @@ def _entity(
 def list_entities(project: Project, entity_type: str) -> list[dict[str, Any]]:
     results = []
     for file in _markdown_files(entity_dir(project_path(project), entity_type)):
-        md = read_markdown_file(file)
+        md = read_markdown_entry(file)
         if md is None:
             continue
-        results.append(_entity(project.id, entity_type, file, *md, file.name.removesuffix(".md")))
+        frontmatter, body, revision = md
+        fallback = file.name.removesuffix(".md")
+        results.append(
+            _entity(project.id, entity_type, file, frontmatter, body, fallback, revision)
+        )
     results.sort(key=lambda e: e["modified_at"], reverse=True)
     return results
 
 
 def get_entity(project: Project, entity_type: str, entity_id: str) -> dict[str, Any] | None:
     file = resolve_entity_path(project_path(project), entity_type, entity_id)
-    md = read_markdown_file(file) if file else None
+    md = read_markdown_entry(file) if file else None
     if file is None or md is None:
         return None
-    return _entity(project.id, entity_type, file, *md, entity_id)
+    frontmatter, body, revision = md
+    return _entity(project.id, entity_type, file, frontmatter, body, entity_id, revision)
 
 
 def sync_entity_to_db(
-    db: Session, project_id: str, entity_type: str, entity_id: str, frontmatter: dict
+    db: Session,
+    project_id: str,
+    entity_type: str,
+    entity_id: str,
+    frontmatter: dict,
+    rows: dict[str, Entity] | None = None,
 ) -> None:
+    """Upsert the index row. ``rows`` is the project's rows by id, when the caller loaded
+    them all at once."""
     if not isinstance(entity_id, str) or not entity_id:
         raise ValueError("Entity id must be a nonempty string")
     now = iso_now()
@@ -179,11 +201,12 @@ def sync_entity_to_db(
         if isinstance(frontmatter.get("modified"), str)
         else now,
     }
-    row = db.get(Entity, (entity_id, project_id))
+    row = rows.get(entity_id) if rows is not None else db.get(Entity, (entity_id, project_id))
     if row is None:
-        row = Entity(id=entity_id, project_id=project_id, **values)
-    else:
-        for key, value in values.items():
+        db.add(Entity(id=entity_id, project_id=project_id, **values))
+        return
+    for key, value in values.items():
+        if getattr(row, key) != value:
             setattr(row, key, value)
     db.add(row)
 
@@ -308,13 +331,54 @@ def entity_index(db: Session, project_id: str) -> list[Entity]:
     )
 
 
+# What the files looked like at each project's last scan, so a page load can skip the
+# rescan when nothing on disk changed. Writes through the app change the files too, so the
+# next load still rescans after them; an explicit re-index always rescans.
+_scanned: dict[str, tuple] = {}
+_scanned_guard = threading.Lock()
+
+
+def _stat_key(path: Path) -> tuple[int, ...] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def index_fingerprint(project: Project) -> tuple:
+    base = project_path(project)
+    parts: list[Any] = [str(base), _stat_key(base / "metadata.json")]
+    for entity_type in ENTITY_DIRS:
+        for file in _markdown_files(entity_dir(base, entity_type)):
+            parts.append((file.name, entity_type, _stat_key(file)))
+    return tuple(parts)
+
+
+def index_is_current(project: Project) -> bool:
+    with _scanned_guard:
+        last = _scanned.get(project.id)
+    return last is not None and last == index_fingerprint(project)
+
+
+def forget_index(project_id: str) -> None:
+    with _scanned_guard:
+        _scanned.pop(project_id, None)
+
+
 def scan_project(db: Session, project: Project) -> None:
     """Rebuild the index from disk: the files win. Rows without a file are dropped."""
     base = project_path(project)
     if not base.exists():
         return
     with project_lock(project.id):
+        forget_index(project.id)
+        fingerprint = index_fingerprint(project)
         sync_project_metadata(db, project)
+        rows = {
+            row.id: row
+            for row in db.exec(select(Entity).where(Entity.project_id == project.id)).all()
+        }
         seen: set[str] = set()
         for entity_type in ENTITY_DIRS:
             for file in _markdown_files(entity_dir(base, entity_type)):
@@ -327,13 +391,14 @@ def scan_project(db: Session, project: Project) -> None:
                     report_file_problem(file, f"Duplicate entity id: {entity_id}")
                     continue
                 seen.add(entity_id)
-                sync_entity_to_db(db, project.id, entity_type, entity_id, md[0])
+                report_file_problem(file)  # a cached read does not clear an old duplicate
+                sync_entity_to_db(db, project.id, entity_type, entity_id, md[0], rows)
         db.flush()
-        stale = [
-            row
-            for row in db.exec(select(Entity.id).where(Entity.project_id == project.id)).all()
-            if row not in seen
-        ]
-        for entity_id in stale:
+        for entity_id in rows.keys() - seen:
             remove_entity_from_db(db, project.id, entity_id)
         db.commit()
+        # Only when no file changed during the scan. A metadata.json the scan had to write
+        # counts as a change, so the next load scans once more.
+        if index_fingerprint(project) == fingerprint:
+            with _scanned_guard:
+                _scanned[project.id] = fingerprint
