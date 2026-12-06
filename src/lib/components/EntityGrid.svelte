@@ -20,6 +20,7 @@
   import {
     columnOffsets,
     columnWidths,
+    isCellRendered,
     MODIFIED_WIDTH,
     rowStart,
     STICKY_COLUMNS,
@@ -116,13 +117,11 @@
   );
   let shownRows = $derived(rows.slice(rowRange[0], rowRange[1]));
   let stickyCols = $derived(columns.slice(0, STICKY_COLUMNS).map((_, i) => i));
-  let activeShown = $derived(
-    !!activeCell &&
-      activeCell.row >= rowRange[0] &&
-      activeCell.row < rowRange[1] &&
-      (activeCell.col < STICKY_COLUMNS ||
-        (activeCell.col >= colRange[0] && activeCell.col < colRange[1]))
-  );
+  let activeShown = $derived.by(() => {
+    if (!activeCell || activeCell.row < rowRange[0] || activeCell.row >= rowRange[1]) return false;
+    let cells = layoutRow(rows[activeCell.row], columns);
+    return isCellRendered(cells, activeCell.col, colRange[0], colRange[1]);
+  });
 
   function rangeFrom(start: number) {
     let out: number[] = [];

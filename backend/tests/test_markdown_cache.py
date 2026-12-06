@@ -53,6 +53,18 @@ def test_merge_key_bombs_hit_the_alias_cap():
         load_yaml("\n".join(lines) + "\n")
 
 
+def test_merge_chains_under_the_alias_cap_stay_bounded():
+    lines = ["a0: &a0 {x: 1}"]
+    for i in range(1, 19):
+        lines.append(f"a{i}: &a{i} {{!!merge '<<': [*a{i - 1}, *a{i - 1}], y{i}: 1}}")
+    with pytest.raises(yaml.YAMLError):
+        load_yaml("\n".join(lines) + "\n")
+    assert load_yaml("base: &b {x: 1}\nuse: {!!merge '<<': *b, y: 2}\n")["use"] == {
+        "x": 1,
+        "y": 2,
+    }
+
+
 def test_copies_keep_aliases_shared(tmp_path):
     lines = ["a0: &a0 [x]"] + [f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 25)]
     file = tmp_path / "shared.md"
@@ -100,12 +112,19 @@ def test_shell_skips_rescan_until_a_file_changes(admin, env, monkeypatch):
     project_id = create(admin)
     ana = new_entity(admin, project_id)
     shell = f"/api/projects/{project_id}/shell"
+    metadata = folder(env, project_id) / "metadata.json"
+    metadata.unlink(missing_ok=True)
     assert admin.get(shell).json()["entityCounts"] == {"character": 1}
+    assert metadata.exists()
     scans = []
     original = entities.scan_project
     monkeypatch.setattr(entities, "scan_project", lambda db, p: (scans.append(1), original(db, p)))
+    # The first scan had to write metadata.json, so the next load scans once more.
     admin.get(shell)
-    assert scans == []
+    assert scans == [1]
+    admin.get(shell)
+    assert scans == [1]
+    scans.clear()
     file = folder(env, project_id) / "characters" / "ana.md"
     file.write_text(file.read_text().replace("name: Ana", "name: Outside"))
     listing = admin.get(f"/api/projects/{project_id}/entities/characters").json()

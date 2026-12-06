@@ -397,9 +397,8 @@ def scan_project(db: Session, project: Project) -> None:
         for entity_id in rows.keys() - seen:
             remove_entity_from_db(db, project.id, entity_id)
         db.commit()
-        # Only when no file changed during the scan, apart from the metadata.json that
-        # sync_project_metadata writes when it is missing.
-        after = index_fingerprint(project)
-        if after == fingerprint or (fingerprint[1] is None and after[2:] == fingerprint[2:]):
+        # Only when no file changed during the scan. A metadata.json the scan had to write
+        # counts as a change, so the next load scans once more.
+        if index_fingerprint(project) == fingerprint:
             with _scanned_guard:
-                _scanned[project.id] = after
+                _scanned[project.id] = fingerprint

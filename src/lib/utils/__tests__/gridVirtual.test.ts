@@ -6,6 +6,7 @@ import {
   STATUS_WIDTH,
   columnOffsets,
   columnWidths,
+  isCellRendered,
   rowStart,
   visibleColumns,
   visibleRows
@@ -80,5 +81,18 @@ describe('rowStart', () => {
     };
     const cells = layoutRow(row, columns);
     expect(rowStart(cells, columns.length - 1)).toBe(columns.length - 1);
+  });
+});
+
+describe('isCellRendered', () => {
+  it('counts sticky cells, cells in view, and a spill owner left of the view', () => {
+    const row = { name: 'A', status: 'draft', tags: [], frontmatter: { bio: 'long text' } };
+    const cells = layoutRow(row, columns);
+    const bio = columns.findIndex((c) => c.key === 'bio');
+    const end = columns.length;
+    expect(isCellRendered(cells, 0, bio + 1, end)).toBe(true);
+    expect(isCellRendered(cells, bio, bio + 1, end)).toBe(true);
+    expect(isCellRendered(cells, bio - 1, bio + 1, end)).toBe(false);
+    expect(isCellRendered(cells, bio + 1, bio + 1, end)).toBe(true);
   });
 });

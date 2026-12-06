@@ -37,6 +37,7 @@ from .utils import is_safe_path_segment
 log = logging.getLogger(__name__)
 
 MAX_ALIASES = 50  # same cap as the old parser, against alias "billion laughs" files
+MAX_MERGED_KEYS = 10_000  # merge keys (<<) can double a mapping per alias, under the cap
 
 
 class Core12Resolver(BaseResolver):
@@ -67,6 +68,11 @@ Core12Resolver.add_implicit_resolver(
 
 
 class Core12Constructor(SafeConstructor):
+    def flatten_mapping(self, node):
+        super().flatten_mapping(node)  # flattens nested merges through this override too
+        if len(node.value) > MAX_MERGED_KEYS:
+            raise yaml.YAMLError("Too many merged keys in frontmatter")
+
     def construct_yaml_int(self, node):
         value = str(self.construct_scalar(node))
         if value.startswith("0o"):

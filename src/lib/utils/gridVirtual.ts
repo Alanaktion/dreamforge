@@ -111,3 +111,8 @@ export function rowStart(cells: CellLayout[], start: number): number {
   }
   return start;
 }
+
+/** Whether a row renders the cell, given the scrolling columns in view as [start, end). */
+export function isCellRendered(cells: CellLayout[], col: number, start: number, end: number) {
+  return col < STICKY_COLUMNS || (col >= rowStart(cells, start) && col < end);
+}
