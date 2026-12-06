@@ -237,6 +237,11 @@ def run_due_backups() -> None:
 # --- Restoring ------------------------------------------------------------------------------
 
 
+def _entry_label(name: str) -> str:
+    """A ZIP entry name for an error message, quoted and cut to a readable length."""
+    return repr(name if len(name) <= 120 else f"{name[:117]}...")
+
+
 def _entry_parts(info: zipfile.ZipInfo) -> list[str]:
     name = info.filename
     parts = PurePosixPath(name.rstrip("/")).parts if name.rstrip("/") else ()
@@ -248,7 +253,7 @@ def _entry_parts(info: zipfile.ZipInfo) -> list[str]:
         or mode == stat.S_IFLNK
         or any(not is_safe_path_segment(p) or (p.startswith(".") and p != ".trash") for p in parts)
     ):
-        raise ArchiveError("Unsafe or duplicate ZIP entry")
+        raise ArchiveError(f"The ZIP entry {_entry_label(name)} has an unsafe name or is a link")
     return list(parts)
 
 
@@ -270,7 +275,9 @@ def extract_archive(zip_path: Path, destination: Path) -> None:
             parts = _entry_parts(info)
             key = "/".join(parts)
             if key in seen:
-                raise ArchiveError("Unsafe or duplicate ZIP entry")
+                raise ArchiveError(
+                    f"The ZIP entry {_entry_label(info.filename)} duplicates another entry"
+                )
             seen.add(key)
             total = _extract_entry(archive, info, destination.joinpath(*parts), total)
 
@@ -295,10 +302,14 @@ def _extract_entry(
                 output.write(chunk)
         return total
     except (FileExistsError, NotADirectoryError, IsADirectoryError) as cause:
-        raise ArchiveError("Unsafe or duplicate ZIP entry") from cause
+        raise ArchiveError(
+            f"The ZIP entry {_entry_label(info.filename)} clashes with another entry"
+        ) from cause
     except OSError as cause:
         if cause.errno == errno.ENAMETOOLONG:
-            raise ArchiveError("A file name in the ZIP is too long") from cause
+            raise ArchiveError(
+                f"The ZIP entry {_entry_label(info.filename)} has a name that is too long"
+            ) from cause
         raise
     except RuntimeError as cause:  # zipfile raises this for encrypted entries
         raise ArchiveError("Encrypted ZIP archives cannot be restored") from cause

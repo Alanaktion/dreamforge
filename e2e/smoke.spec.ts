@@ -535,6 +535,33 @@ test('starters, the sample world, CSV import and export, and backups', async ({
   expect(text).toContain('captain');
   expect(text).toContain('Bo,');
 
+  // A new field named after a built-in key is flagged at its column, and a value that does
+  // not fit its field is reported with its row and column.
+  await page.goto(`${project}/characters/import-csv`);
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'more.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('name,type,status\nCy,human,In Progress\nDee,elf,lost\n')
+  });
+  // On a phone the list can open past the edge of the viewport; pick with the keyboard.
+  await page.getByRole('button', { name: 'Map column type to' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('option', { name: '— New field... —' })).toBeAttached();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('"type" is built in and used by every entity')).toBeVisible();
+  await page.getByRole('button', { name: 'Import Data' }).click();
+  await expect(page.getByText('Fix the highlighted columns first.')).toBeVisible();
+  await page
+    .getByRole('textbox', { name: /Label for the new field from column type/ })
+    .fill('Kind');
+  await page.getByRole('button', { name: 'Import Data' }).click();
+  await expect(page.getByText('Import finished with problems')).toBeVisible();
+  await expect(page.getByText('Created: 1 · Updated: 0 · Skipped: 1 row')).toBeVisible();
+  const problem = page.getByRole('row').filter({ hasText: 'Dee' });
+  await expect(problem).toContainText('status');
+  await expect(problem).toContainText("'lost' is not a status");
+
   // Backups: back up now, then the backup is listed and downloads as a ZIP.
   await page.goto(`${project}/settings`);
   await page.getByRole('button', { name: 'Back up now' }).click();

@@ -11,10 +11,11 @@
     layoutRow,
     parseClipboardGrid,
     normalizePastedValue,
+    pasteProblem,
     type GridColumn,
     type SortDirection
   } from '$lib/utils/entityGrid';
-  import { ArrowUp, ArrowDown, Plus } from '@lucide/svelte';
+  import { ArrowUp, ArrowDown, Plus, X } from '@lucide/svelte';
   import { scrollTracker } from '$lib/utils/gridDom';
   import {
     columnOffsets,
@@ -68,6 +69,7 @@
   let panelTarget = $state<{ entityId: string; colIndex: number } | null>(null);
   let gridEl = $state<HTMLElement | null>(null);
   let gridError = $state('');
+  let gridProblems = $state<string[]>([]);
   let gridNotice = $state('');
   let addName = $state('');
   let addError = $state('');
@@ -174,12 +176,13 @@
     panelTarget ? entities.find((e) => e.id === panelTarget!.entityId) : null
   );
 
-  /** Persist one cell to the server, then let the page patch the row optimistically. */
-  async function saveCell(entityId: string, column: GridColumn, raw: string) {
+  /** Persist one cell to the server, then let the page patch the row optimistically.
+   * Resolves to null once saved (or unchanged), else to what went wrong. */
+  async function trySave(entityId: string, column: GridColumn, raw: string) {
     const current = toEditString(
       getCellValue(entities.find((e) => e.id === entityId) || {}, column.key)
     );
-    if (current === raw) return true;
+    if (current === raw) return null;
 
     const entity = entities.find((e) => e.id === entityId);
     try {
@@ -193,16 +196,24 @@
         entity?.revision ?? ''
       );
       onSaved(entityId, column, raw, saved.revision);
-      return true;
+      return null;
     } catch (cause) {
-      gridError =
-        cause instanceof ApiError && cause.status === 409
-          ? 'This item changed elsewhere. Your edit was not saved. Copy it, then reload the page before retrying.'
-          : cause instanceof ApiError && cause.status === 400
-            ? cause.message
-            : `Could not save ${column.label}.`;
-      return false;
+      if (cause instanceof ApiError && cause.status === 409)
+        return 'It changed elsewhere, so the edit was not saved. Copy it, then reload the page before retrying.';
+      return cause instanceof ApiError ? cause.message : 'Could not reach the server.';
     }
+  }
+
+  function where(entityId: string, column: GridColumn) {
+    const name = entities.find((e) => e.id === entityId)?.name;
+    return name ? `${column.label} of "${name}"` : column.label;
+  }
+
+  async function saveCell(entityId: string, column: GridColumn, raw: string) {
+    const problem = await trySave(entityId, column, raw);
+    gridError = problem ? `Could not save ${where(entityId, column)}: ${problem}` : '';
+    gridProblems = [];
+    return !problem;
   }
 
   function notify(message: string) {
@@ -244,34 +255,45 @@
 
     const matrix = parseClipboardGrid(text);
     const start = activeCell;
+    gridError = '';
+    gridProblems = [];
     let applied = 0;
-    let skipped = 0;
+    let outside = 0;
+    const problems: string[] = [];
     for (let r = 0; r < matrix.length; r++) {
       const entity = rows[start.row + r];
       if (!entity) {
-        skipped += matrix[r].length;
+        outside += matrix[r].length;
         continue;
       }
       for (let c = 0; c < matrix[r].length; c++) {
         const column = columns[start.col + c];
         if (!column) {
-          skipped++;
+          outside++;
           continue;
         }
         const value = normalizePastedValue(column, matrix[r][c]);
-        if (value === null) {
-          skipped++;
-          continue;
-        }
-        if (await saveCell(entity.id, column, value)) applied++;
-        else skipped++;
+        const problem =
+          value === null
+            ? pasteProblem(column, matrix[r][c])
+            : await trySave(entity.id, column, value);
+        if (problem) problems.push(`${where(entity.id, column)}: ${problem}`);
+        else applied++;
       }
     }
-    notify(
-      skipped > 0
-        ? `Pasted ${applied} ${applied === 1 ? 'cell' : 'cells'}, skipped ${skipped} that did not fit`
-        : `Pasted ${applied} ${applied === 1 ? 'cell' : 'cells'}`
-    );
+    const pasted = `Pasted ${applied} ${applied === 1 ? 'cell' : 'cells'}`;
+    const past =
+      outside > 0
+        ? ` ${outside} ${outside === 1 ? 'cell fell' : 'cells fell'} outside the grid and ${outside === 1 ? 'was' : 'were'} skipped.`
+        : '';
+    if (problems.length) {
+      gridError = `${pasted}.${past} ${problems.length} could not be saved:`;
+      gridProblems = problems;
+    } else {
+      gridError = '';
+      gridProblems = [];
+      notify(`${pasted}.${past}`);
+    }
   }
 
   async function fillDown() {
@@ -701,8 +723,29 @@
 
 {#if gridError}
   <div
-    class="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-destructive/40 bg-card px-4 py-2 text-sm text-destructive shadow-lg"
+    class="fixed bottom-6 left-1/2 z-50 flex max-w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 items-start gap-3 rounded-lg border border-destructive/40 bg-card px-4 py-2 text-sm text-destructive shadow-lg"
+    role="alert"
   >
-    {gridError}
+    <div class="min-w-0">
+      <p>{gridError}</p>
+      {#if gridProblems.length}
+        <ul class="mt-1 max-h-48 list-disc space-y-0.5 overflow-auto pl-5 text-xs">
+          {#each gridProblems as problem, index (index)}
+            <li>{problem}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+    <button
+      type="button"
+      class="shrink-0 text-muted-foreground hover:text-foreground"
+      aria-label="Dismiss"
+      onclick={() => {
+        gridError = '';
+        gridProblems = [];
+      }}
+    >
+      <X class="h-4 w-4" />
+    </button>
   </div>
 {/if}
