@@ -1,7 +1,8 @@
 """Time the API on a generated large project: ``uv run python scripts/bench_large_project.py``.
 
-Builds a throwaway instance in a temporary folder with one project of ENTITIES characters,
-each with FIELDS custom fields filled in, then times the requests a session makes most.
+Builds a throwaway instance in a temporary folder (or BENCH_DIR, to serve it afterwards)
+with one project of ENTITIES characters, each with FIELDS custom fields filled in, then
+times the requests a session makes most.
 """
 
 import os
@@ -17,7 +18,8 @@ RUNS = int(os.environ.get("BENCH_RUNS", "5"))
 
 
 def main() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="dreamforge-bench-"))
+    tmp = Path(os.environ.get("BENCH_DIR") or tempfile.mkdtemp(prefix="dreamforge-bench-"))
+    tmp.mkdir(parents=True, exist_ok=True)
     os.environ.update(
         DATABASE_PATH=str(tmp / "dreamforge.db"),
         DATA_DIR=str(tmp / "projects"),

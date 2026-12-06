@@ -15,7 +15,17 @@
     type SortDirection
   } from '$lib/utils/entityGrid';
   import { ArrowUp, ArrowDown, Plus } from '@lucide/svelte';
-  import { spill, scrollTracker, stickyColumns } from '$lib/utils/gridDom';
+  import { scrollTracker } from '$lib/utils/gridDom';
+  import {
+    columnOffsets,
+    columnWidths,
+    MODIFIED_WIDTH,
+    rowStart,
+    STICKY_COLUMNS,
+    visibleColumns,
+    visibleRows,
+    type TextStyle
+  } from '$lib/utils/gridVirtual';
   import { cn, formatDate } from '$lib/utils';
 
   let {
@@ -62,6 +72,103 @@
   let addName = $state('');
   let addError = $state('');
   let addInput = $state<HTMLInputElement | null>(null);
+
+  let scrollTop = $state(0);
+  let scrollLeft = $state(0);
+  let viewportWidth = $state(1200);
+  let viewportHeight = $state(800);
+  let rowHeight = $state(36);
+  let headerHeight = $state(36);
+
+  const textWidths = new Map<string, number>();
+  let canvas: CanvasRenderingContext2D | null = null;
+  let fontFamily = $state('');
+
+  function measure(text: string, style: TextStyle) {
+    const key = `${fontFamily}\u0000${style}\u0000${text}`;
+    let width = textWidths.get(key);
+    if (width !== undefined) return width;
+    if (!canvas) canvas = document.createElement('canvas').getContext('2d');
+    if (canvas) {
+      canvas.font =
+        style === 'badge'
+          ? `500 12px ${fontFamily}`
+          : `${style === 'header' ? 500 : 400} 14px ${fontFamily}`;
+      width = canvas.measureText(text).width;
+    } else {
+      width = text.length * (style === 'badge' ? 7 : 8);
+    }
+    textWidths.set(key, width);
+    return width;
+  }
+
+  let widths = $derived(fontFamily ? columnWidths(rows, columns, measure) : columns.map(() => 120));
+  let offsets = $derived(columnOffsets(widths));
+  let modifiedWidth = $derived(
+    Math.max(MODIFIED_WIDTH, viewportWidth - offsets[offsets.length - 1])
+  );
+  let tableWidth = $derived(offsets[offsets.length - 1] + modifiedWidth);
+  let colRange = $derived(visibleColumns(offsets, scrollLeft, viewportWidth));
+  let rowRange = $derived(
+    visibleRows(rows.length, rowHeight, Math.max(0, scrollTop - headerHeight), viewportHeight)
+  );
+  let shownRows = $derived(rows.slice(rowRange[0], rowRange[1]));
+  let stickyCols = $derived(columns.slice(0, STICKY_COLUMNS).map((_, i) => i));
+  let activeShown = $derived(
+    !!activeCell && activeCell.row >= rowRange[0] && activeCell.row < rowRange[1]
+  );
+
+  function rangeFrom(start: number) {
+    let out: number[] = [];
+    for (let col = start; col < colRange[1]; col++) out.push(col);
+    return out;
+  }
+
+  function spillWidth(col: number, count: number) {
+    return offsets[Math.min(col + count + 1, widths.length)] - offsets[col];
+  }
+
+  function onGridScroll() {
+    if (!gridEl) return;
+    scrollTop = gridEl.scrollTop;
+    scrollLeft = gridEl.scrollLeft;
+  }
+
+  $effect(() => {
+    if (!gridEl) return;
+    let el = gridEl;
+    fontFamily = getComputedStyle(el).fontFamily;
+    let observer = new ResizeObserver(() => {
+      viewportWidth = el.clientWidth;
+      viewportHeight = el.clientHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    void shownRows.length;
+    if (!gridEl) return;
+    let row = gridEl.querySelector<HTMLElement>('tbody tr[data-row]');
+    let head = gridEl.querySelector<HTMLElement>('thead');
+    if (row && row.offsetHeight > 0) rowHeight = row.offsetHeight;
+    if (head && head.offsetHeight > 0) headerHeight = head.offsetHeight;
+  });
+
+  function revealCell(row: number, col: number) {
+    if (!gridEl) return;
+    let top = headerHeight + row * rowHeight;
+    if (top - headerHeight < gridEl.scrollTop) gridEl.scrollTop = top - headerHeight;
+    else if (top + rowHeight > gridEl.scrollTop + gridEl.clientHeight)
+      gridEl.scrollTop = top + rowHeight - gridEl.clientHeight;
+    if (col >= STICKY_COLUMNS) {
+      let sticky = offsets[STICKY_COLUMNS];
+      if (offsets[col] - sticky < gridEl.scrollLeft) gridEl.scrollLeft = offsets[col] - sticky;
+      else if (offsets[col + 1] > gridEl.scrollLeft + gridEl.clientWidth)
+        gridEl.scrollLeft = offsets[col + 1] - gridEl.clientWidth;
+    }
+    onGridScroll();
+  }
 
   let panelEntity = $derived(
     panelTarget ? entities.find((e) => e.id === panelTarget!.entityId) : null
@@ -228,13 +335,13 @@
   }
 
   function focusActiveCell() {
+    if (activeCell) revealCell(activeCell.row, activeCell.col);
     tick().then(() => {
       if (editing || !activeCell || !gridEl) return;
       const el = gridEl.querySelector<HTMLElement>(
         `[data-cell="${activeCell.row}-${activeCell.col}"]`
       );
-      el?.focus();
-      el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      el?.focus({ preventScroll: true });
     });
   }
 
@@ -343,53 +450,83 @@
   Escape to cancel, Space to toggle checkboxes, Delete to clear. Ctrl/⌘+D fills down, and you can
   paste cells copied from a spreadsheet. Click a column header to sort.
 </p>
-<div class="rounded-lg border border-border overflow-x-auto" use:scrollTracker bind:this={gridEl}>
+<div
+  class="max-h-[calc(100dvh-8rem)] overflow-auto rounded-lg border border-border"
+  use:scrollTracker
+  bind:this={gridEl}
+  onscroll={onGridScroll}
+>
   {#if rows.length === 0}
     <p class="py-12 text-center text-muted-foreground">{emptyMessage}</p>
   {:else}
     <table
       role="grid"
       aria-label="Entries. Use arrow keys to move, Enter to edit, Escape to cancel."
-      class="w-full text-sm min-w-max border-separate border-spacing-0"
-      use:stickyColumns
+      aria-rowcount={rows.length + 1}
+      aria-colcount={columns.length + 1}
+      class="table-fixed border-separate border-spacing-0 text-sm"
+      style="width: {tableWidth}px; --grid-col0: {widths[0] ?? 0}px"
       onkeydown={onGridKeydown}
       oncopy={onCopy}
       onpaste={onPaste}
     >
+      <colgroup>
+        {#each widths as width, col (col)}
+          <col style="width: {width}px" />
+        {/each}
+        <col style="width: {modifiedWidth}px" />
+      </colgroup>
       <thead class="sticky top-0 z-20 bg-background">
-        <tr class="bg-muted/40">
-          {#each columns as column, col}
+        <tr class="bg-muted/40" aria-rowindex={1}>
+          {#each [...stickyCols, ...rangeFrom(colRange[0])] as col (col)}
+            {@const column = columns[col]}
+            {#if col === colRange[0] && col > STICKY_COLUMNS}
+              <th
+                colspan={col - STICKY_COLUMNS}
+                class="border-b border-border bg-muted/40"
+                aria-hidden="true"
+              ></th>
+            {/if}
             <th
+              aria-colindex={col + 1}
               class={cn(
-                'border-b border-border px-2 py-1.5 text-left font-medium whitespace-nowrap bg-muted/40',
-                col <= 1 && 'sticky z-10 backdrop-blur-md',
-                col === 1 && 'min-w-48',
+                'overflow-hidden border-b border-border px-2 py-1.5 text-left font-medium whitespace-nowrap bg-muted/40',
+                col < STICKY_COLUMNS && 'sticky z-10 backdrop-blur-md',
                 activeCell?.col === col && 'bg-primary/10 text-foreground'
               )}
               style={col === 0 ? 'left: 0' : col === 1 ? 'left: var(--grid-col0, 4rem)' : undefined}
             >
               <button
                 type="button"
-                class="flex items-center gap-1 hover:text-foreground"
+                class="flex max-w-full items-center gap-1 hover:text-foreground"
                 aria-label="Sort by {column.label}"
+                title={column.label}
                 onclick={() => onSort?.(column.key)}
               >
                 {#if col === 0}
                   <span class="sr-only">{column.label}</span>
                 {:else}
-                  {column.label}
+                  <span class="truncate">{column.label}</span>
                 {/if}
                 {#if sort?.key === column.key}
                   {#if sort.dir === 'asc'}
-                    <ArrowUp class="h-3 w-3" />
+                    <ArrowUp class="h-3 w-3 shrink-0" />
                   {:else}
-                    <ArrowDown class="h-3 w-3" />
+                    <ArrowDown class="h-3 w-3 shrink-0" />
                   {/if}
                 {/if}
               </button>
             </th>
           {/each}
+          {#if colRange[1] < columns.length}
+            <th
+              colspan={columns.length - colRange[1]}
+              class="border-b border-border bg-muted/40"
+              aria-hidden="true"
+            ></th>
+          {/if}
           <th
+            aria-colindex={columns.length + 1}
             class="border-b border-border px-2 py-1.5 text-left font-medium text-muted-foreground bg-muted/40"
           >
             Modified
@@ -397,26 +534,43 @@
         </tr>
       </thead>
       <tbody>
-        {#each rows as entity, row (entity.id)}
+        {#if rowRange[0] > 0}
+          <tr aria-hidden="true" style="height: {rowRange[0] * rowHeight}px">
+            <td colspan={columns.length + 1}></td>
+          </tr>
+        {/if}
+        {#each shownRows as entity, index (entity.id)}
+          {@const row = rowRange[0] + index}
           {@const cells = layoutRow(entity, columns)}
-          <tr class="group/row hover:bg-muted/20">
-            {#each columns as column, col (column.key)}
+          {@const start = rowStart(cells, colRange[0])}
+          <tr class="group/row hover:bg-muted/20" data-row={row} aria-rowindex={row + 2}>
+            {#each [...stickyCols, ...rangeFrom(start)] as col (col)}
+              {@const column = columns[col]}
               {@const isActive = activeCell?.row === row && activeCell?.col === col}
               {@const isRowHeader = col === 1 && activeCell?.row === row}
               {@const isEditing = isActive && editing}
               {@const hasEditor = isEditing && column.key !== 'status'}
               {@const spillCount = hasEditor ? 0 : cells[col].spill}
+              {#if col === start && col > STICKY_COLUMNS}
+                <td
+                  colspan={col - STICKY_COLUMNS}
+                  class="border-b border-border p-0"
+                  aria-hidden="true"
+                ></td>
+              {/if}
               <td
                 role="gridcell"
-                tabindex={isActive || (!activeCell && row === 0 && col === 1) ? 0 : -1}
+                aria-colindex={col + 1}
+                tabindex={isActive ||
+                (!activeShown && index === 0 && col === Math.min(1, columns.length - 1))
+                  ? 0
+                  : -1}
                 data-cell="{row}-{col}"
                 class={cn(
                   'group/cell h-9 border-b border-border p-0 align-middle focus:outline-none',
-                  col === 0 ? 'w-10' : 'max-w-56',
-                  col === 1 && 'min-w-48',
                   hasEditor || spillCount > 0 ? 'overflow-visible' : 'overflow-hidden',
-                  col <= 1 ? 'sticky z-10 backdrop-blur-md' : 'relative',
-                  col <= 1 &&
+                  col < STICKY_COLUMNS ? 'sticky z-10 backdrop-blur-md' : 'relative',
+                  col < STICKY_COLUMNS &&
                     (isRowHeader ? 'bg-primary/10' : 'bg-background group-hover/row:bg-muted/20'),
                   isActive && !hasEditor && 'ring-2 ring-inset ring-primary'
                 )}
@@ -437,7 +591,11 @@
                     (hasEditor || spillCount > 0) && 'absolute inset-y-0 left-0 w-max',
                     hasEditor && 'z-30 overflow-visible px-0'
                   )}
-                  use:spill={{ count: spillCount, sticky: col <= 1 }}
+                  style={spillCount > 0
+                    ? col < STICKY_COLUMNS
+                      ? `max-width: max(${widths[col]}px, calc(${spillWidth(col, spillCount)}px - var(--grid-scroll-x, 0px)))`
+                      : `max-width: ${spillWidth(col, spillCount)}px`
+                    : undefined}
                 >
                   <EntityGridCell
                     {entity}
@@ -458,17 +616,30 @@
                 </div>
               </td>
             {/each}
+            {#if colRange[1] < columns.length}
+              <td
+                colspan={columns.length - colRange[1]}
+                class="border-b border-border p-0"
+                aria-hidden="true"
+              ></td>
+            {/if}
             <td
-              class="border-b border-border px-2 py-1 text-xs text-muted-foreground whitespace-nowrap"
+              aria-colindex={columns.length + 1}
+              class="overflow-hidden border-b border-border px-2 py-1 text-xs text-muted-foreground whitespace-nowrap"
             >
               {formatDate(entity.modifiedAt)}
             </td>
           </tr>
         {/each}
+        {#if rowRange[1] < rows.length}
+          <tr aria-hidden="true" style="height: {(rows.length - rowRange[1]) * rowHeight}px">
+            <td colspan={columns.length + 1}></td>
+          </tr>
+        {/if}
         {#if canEdit && onAddRow}
           <tr>
             <td colspan={columns.length + 1} class="p-0">
-              <div class="relative">
+              <div class="sticky left-0" style="width: {viewportWidth}px">
                 <Plus
                   class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
                 />
