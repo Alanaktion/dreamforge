@@ -2,9 +2,17 @@
   import { page } from '$app/state';
   import { goto, invalidateAll } from '$app/navigation';
   import { api, ApiError } from '$lib/api';
-  import { cellValue, splitList, type FieldValue } from '$lib/api/entities';
-  import { csvUrl, importCsvRows, type CsvImportResult, type CsvRow } from '$lib/api/transfer';
+  import { csvUrl, importCsvRows } from '$lib/api/transfer';
   import { parseCSVWithHeaders } from '$lib/csv';
+  import {
+    NEW_FIELD,
+    checkMapping,
+    rejectedProblems,
+    serverProblems,
+    toRow,
+    type ImportProblem,
+    type NewField
+  } from '$lib/csvImport';
   import { ENTITY_PLURAL } from '$lib/entityFields';
   import type { EntityType } from '$lib/types';
   import { slugify } from '$lib/utils';
@@ -29,21 +37,37 @@
     { value: 'markdown', label: 'Markdown' }
   ];
   const MAX_ROWS = 5000;
+  const SHOWN_PROBLEMS = 200;
+
+  interface Outcome {
+    created: number;
+    updated: number;
+    problems: ImportProblem[];
+    rejected: boolean;
+  }
 
   let csvHeaders = $state<string[]>([]);
   let preview = $state<Record<string, string>[]>([]);
   let rows = $state<Record<string, string>[]>([]);
   let mapping = $state<Record<string, string>>({});
-  let newFields = $state<Record<string, { label: string; type: string }>>({});
-  let importResult = $state<CsvImportResult | null>(null);
+  let newFields = $state<Record<string, NewField>>({});
+  let outcome = $state<Outcome | null>(null);
   let uploading = $state(false);
   let error = $state<string | null>(null);
+  let fieldErrors = $state<Record<string, string>>({});
+  let attempted = $state(false);
 
   let projectId = $derived(page.params.id ?? '');
   let route = $derived((page.data?.route as string) ?? '');
   let targetFields = $derived((page.data?.targetFields ?? []) as TargetField[]);
   // Only the owner can add fields (as on the settings page).
   let canAddFields = $derived(page.data?.role === 'owner');
+  let check = $derived(checkMapping(csvHeaders, mapping, newFields, targetFields, canAddFields));
+  let columnErrors = $derived({ ...check.errors, ...fieldErrors });
+  let blocked = $derived(Object.keys(check.errors).length > 0);
+  let skippedRows = $derived(
+    outcome ? new Set(outcome.problems.filter((p) => p.skipped).map((p) => p.row)).size : 0
+  );
 
   function buildAutoMapping(headers: string[], targetKeys: string[]) {
     const m: Record<string, string> = {};
@@ -61,14 +85,24 @@
     rows = [];
     mapping = {};
     newFields = {};
+    fieldErrors = {};
+    attempted = false;
     error = null;
+  }
+
+  function clearFieldError(header: string) {
+    if (!(header in fieldErrors)) return;
+    const updated = { ...fieldErrors };
+    delete updated[header];
+    fieldErrors = updated;
   }
 
   function onMappingChange(header: string, value: string) {
     mapping = { ...mapping, [header]: value };
-    if (value === '__new__' && !newFields[header]) {
+    clearFieldError(header);
+    if (value === NEW_FIELD && !newFields[header]) {
       newFields = { ...newFields, [header]: { label: header, type: 'text' } };
-    } else if (value !== '__new__') {
+    } else if (value !== NEW_FIELD) {
       const updated = { ...newFields };
       delete updated[header];
       newFields = updated;
@@ -89,9 +123,9 @@
     try {
       const data = parseCSVWithHeaders(await file.text());
       if (data.length === 0) {
-        error = 'The CSV file is empty or has no data rows.';
+        error = `${file.name} is empty or has no data rows below the header row.`;
       } else if (data.length > MAX_ROWS) {
-        error = `The CSV file has ${data.length} rows. Import at most ${MAX_ROWS} at a time.`;
+        error = `${file.name} has ${data.length} rows. Import at most ${MAX_ROWS} at a time.`;
       } else {
         csvHeaders = Object.keys(data[0]);
         preview = data.slice(0, 5);
@@ -102,25 +136,23 @@
         );
       }
     } catch {
-      error = 'Could not read that file.';
+      error = `Could not read ${file.name}. Check that it is a CSV file saved as UTF-8 text.`;
     } finally {
       uploading = false;
     }
   }
 
-  /** Adds the fields the owner asked for; returns the final column-to-field mapping. */
-  async function resolveNewFields(): Promise<Record<string, string>> {
+  /** Adds the fields the owner asked for; returns the final column-to-field mapping, or null
+   * when a field could not be added (the error is shown at its column). */
+  async function resolveNewFields(): Promise<Record<string, string> | null> {
     const resolved = { ...mapping };
     const known = new Set(targetFields.map((f) => f.key));
     let added = false;
+    let failed = false;
     for (const [header, def] of Object.entries(newFields)) {
-      if (resolved[header] !== '__new__') continue;
+      if (resolved[header] !== NEW_FIELD) continue;
       const label = def.label.trim();
       const key = slugify(label);
-      if (!label || !key) {
-        resolved[header] = '';
-        continue;
-      }
       if (!known.has(key)) {
         try {
           await api(`/api/projects/${projectId}/fields`, {
@@ -129,7 +161,14 @@
           });
         } catch (cause) {
           // 409: the field already exists (added since this page loaded); use it.
-          if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
+          if (!(cause instanceof ApiError && cause.status === 409)) {
+            fieldErrors = {
+              ...fieldErrors,
+              [header]: `Could not add the field "${label}": ${message(cause)}`
+            };
+            failed = true;
+            break;
+          }
         }
         known.add(key);
         added = true;
@@ -138,64 +177,52 @@
     }
     // Refresh targetFields so a second import does not try to add the same fields again.
     if (added) await invalidateAll();
-    return resolved;
-  }
-
-  /** One CSV row as the API takes it, with values typed by their fields. Several columns
-   * mapped to one field are joined (tags are merged). */
-  function toRow(row: Record<string, string>, resolved: Record<string, string>): CsvRow {
-    const types = new Map(targetFields.map((f) => [f.key, f.type]));
-    for (const [header, def] of Object.entries(newFields)) {
-      if (resolved[header]) types.set(resolved[header], def.type as TargetField['type']);
-    }
-    const mapped: Record<string, string> = {};
-    const tags: string[] = [];
-    let hasTags = false;
-    for (const [header, key] of Object.entries(resolved)) {
-      if (!key || key === '__new__' || row[header] === undefined) continue;
-      const value = row[header];
-      if (key === 'tags') {
-        hasTags = true;
-        tags.push(...splitList(value));
-      } else if (mapped[key] !== undefined) {
-        mapped[key] = `${mapped[key]} ${value}`.trim();
-      } else {
-        mapped[key] = value;
-      }
-    }
-    const { id, name, body, status, ...rest } = mapped;
-    const fields: Record<string, FieldValue> = {};
-    for (const [key, raw] of Object.entries(rest)) {
-      const type = types.get(key);
-      try {
-        fields[key] = cellValue(type, type === 'boolean' ? raw.trim().toLowerCase() : raw);
-      } catch {
-        fields[key] = raw; // not a number: keep the text rather than lose it
-      }
-    }
-    return {
-      id: id?.trim() || undefined,
-      name: name ?? '',
-      body,
-      tags: hasTags ? tags : undefined,
-      status: status?.trim().toLowerCase() || undefined,
-      fields
-    };
+    return failed ? null : resolved;
   }
 
   async function runImport(event: SubmitEvent) {
     event.preventDefault();
+    attempted = true;
     error = null;
+    if (blocked) return;
     uploading = true;
     try {
       const resolved = await resolveNewFields();
-      importResult = await importCsvRows(
-        projectId,
-        route,
-        rows.map((row) => toRow(row, resolved))
-      );
+      if (!resolved) {
+        error = 'Nothing was imported. Fix the highlighted columns, then try again.';
+        return;
+      }
+      const types = new Map(targetFields.map((f) => [f.key, f.type]));
+      const labels = new Map(targetFields.map((f) => [f.key, f.label]));
+      for (const [header, def] of Object.entries(newFields)) {
+        const key = resolved[header];
+        if (!key) continue;
+        if (!types.has(key)) types.set(key, def.type as TargetField['type']);
+        if (!labels.has(key)) labels.set(key, def.label.trim());
+      }
+      const converted = rows.map((row, index) => toRow(row, index + 2, resolved, types, labels));
+      const apiRows = converted.map((c) => c.row);
+      const warnings = converted.flatMap((c) => c.problems);
+      try {
+        const result = await importCsvRows(projectId, route, apiRows);
+        const problems = [...serverProblems(result.errors, resolved), ...warnings].sort(
+          (a, b) => a.row - b.row
+        );
+        outcome = { created: result.created, updated: result.updated, problems, rejected: false };
+      } catch (cause) {
+        if (!(cause instanceof ApiError && cause.issues.length)) throw cause;
+        outcome = {
+          created: 0,
+          updated: 0,
+          problems: rejectedProblems(cause.issues, apiRows, resolved, labels),
+          rejected: true
+        };
+      }
     } catch (cause) {
-      error = message(cause);
+      error =
+        cause instanceof ApiError && cause.status < 500
+          ? `Nothing was imported. ${message(cause)}`
+          : `${message(cause)} The import may have partly finished, so check the list before importing again.`;
     } finally {
       uploading = false;
     }
@@ -236,26 +263,68 @@
 
   {#if error}<p role="alert" class="mb-4 text-sm text-destructive">{error}</p>{/if}
 
-  {#if importResult}
+  {#if outcome}
     <div class="mb-6 rounded-lg border border-border bg-card p-6">
-      <h2 class="mb-2 text-lg font-semibold">Import Complete</h2>
-      <p class="text-sm text-muted-foreground">
-        Created: {importResult.created} &middot; Updated: {importResult.updated}
-      </p>
-      {#if importResult.errors.length > 0}
-        <div class="mt-4">
-          <p class="mb-2 text-sm font-medium text-destructive">Errors:</p>
-          <ul class="space-y-1">
-            {#each importResult.errors as err}
-              <li class="text-xs text-destructive">{err}</li>
-            {/each}
-          </ul>
+      <h2 class="mb-2 text-lg font-semibold">
+        {#if outcome.rejected}
+          Nothing was imported
+        {:else if outcome.problems.length}
+          Import finished with problems
+        {:else}
+          Import complete
+        {/if}
+      </h2>
+      {#if outcome.rejected}
+        <p class="text-sm text-muted-foreground">
+          The file has values the server can't take. Fix these rows in the CSV, then import it
+          again.
+        </p>
+      {:else}
+        <p class="text-sm text-muted-foreground">
+          Created: {outcome.created} &middot; Updated: {outcome.updated}{skippedRows
+            ? ` · Skipped: ${skippedRows} ${skippedRows === 1 ? 'row' : 'rows'}`
+            : ''}
+        </p>
+      {/if}
+      {#if outcome.problems.length > 0}
+        <div class="mt-4 max-h-96 overflow-auto rounded border border-border">
+          <table class="w-full text-xs">
+            <thead class="sticky top-0 bg-card">
+              <tr class="border-b border-border text-left text-muted-foreground">
+                <th class="px-2 py-1 font-medium">Row</th>
+                <th class="px-2 py-1 font-medium">Name</th>
+                <th class="px-2 py-1 font-medium">Column</th>
+                <th class="px-2 py-1 font-medium">Problem</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each outcome.problems.slice(0, SHOWN_PROBLEMS) as problem, index (index)}
+                <tr class="border-b border-border/50 align-top">
+                  <td class="px-2 py-1 tabular-nums">{problem.row || ''}</td>
+                  <td class="px-2 py-1">{problem.name}</td>
+                  <td class="px-2 py-1 font-mono">{problem.columns.join(', ')}</td>
+                  <td class="px-2 py-1 {problem.skipped ? 'text-destructive' : ''}">
+                    {problem.skipped && !outcome.rejected ? 'Row skipped. ' : ''}{problem.message}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
         </div>
+        {#if outcome.problems.length > SHOWN_PROBLEMS}
+          <p class="mt-2 text-xs text-muted-foreground">
+            Showing the first {SHOWN_PROBLEMS} of {outcome.problems.length} problems.
+          </p>
+        {/if}
       {/if}
       <div class="mt-4 flex gap-2">
+        {#if outcome.rejected}
+          <Button onclick={() => (outcome = null)}>Back to Mapping</Button>
+        {/if}
         <Button
+          variant={outcome.rejected ? 'outline' : 'default'}
           onclick={() => {
-            importResult = null;
+            outcome = null;
             reset();
           }}
         >
@@ -292,8 +361,10 @@
               </tr>
             </thead>
             <tbody>
-              {#each csvHeaders as header}
-                <tr class="border-b border-border/50">
+              {#each csvHeaders as header, index (header)}
+                {@const problem = columnErrors[header]}
+                {@const note = check.notes[header]}
+                <tr class="border-b border-border/50 {problem ? 'bg-destructive/5' : ''}">
                   <td class="px-2 py-1.5 font-mono text-xs align-top pt-3">{header}</td>
                   <td class="px-2 py-1.5 align-top">
                     <Select
@@ -301,27 +372,42 @@
                       value={mapping[header] || ''}
                       onValueChange={(v) => onMappingChange(header, v)}
                     >
-                      <SelectTrigger class="w-full text-xs">
+                      <SelectTrigger
+                        class="w-full text-xs {problem ? 'border-destructive' : ''}"
+                        aria-label="Map column {header} to"
+                        aria-invalid={problem ? 'true' : undefined}
+                        aria-describedby={problem || note ? `column-${index}-help` : undefined}
+                      >
                         <SelectValue placeholder="Skip" />
                       </SelectTrigger>
                       <SelectContent class="text-xs">
-                        <SelectItem value="">— Skip —</SelectItem>
+                        <SelectItem value="" label="Skip">— Skip —</SelectItem>
                         {#if canAddFields}
-                          <SelectItem value="__new__">— New field... —</SelectItem>
+                          <SelectItem value={NEW_FIELD} label="New field"
+                            >— New field... —</SelectItem
+                          >
                         {/if}
                         {#each targetFields as field}
-                          <SelectItem value={field.key}>{field.label}</SelectItem>
+                          <SelectItem value={field.key} label={field.label}
+                            >{field.label}</SelectItem
+                          >
                         {/each}
                       </SelectContent>
                     </Select>
-                    {#if mapping[header] === '__new__'}
+                    {#if mapping[header] === NEW_FIELD}
                       <div class="mt-1.5 space-y-1">
                         <input
                           type="text"
-                          class="w-full rounded border border-input bg-background px-2 py-1 text-xs"
+                          class="w-full rounded border bg-background px-2 py-1 text-xs {problem
+                            ? 'border-destructive'
+                            : 'border-input'}"
                           placeholder="Field label"
+                          aria-label="Label for the new field from column {header}"
+                          aria-invalid={problem ? 'true' : undefined}
+                          aria-describedby={problem || note ? `column-${index}-help` : undefined}
                           value={newFields[header]?.label ?? header}
                           oninput={(e) => {
+                            clearFieldError(header);
                             newFields = {
                               ...newFields,
                               [header]: {
@@ -349,11 +435,22 @@
                           </SelectTrigger>
                           <SelectContent class="text-xs">
                             {#each FIELD_TYPE_OPTIONS as opt}
-                              <SelectItem value={opt.value}>{opt.label}</SelectItem>
+                              <SelectItem value={opt.value} label={opt.label}
+                                >{opt.label}</SelectItem
+                              >
                             {/each}
                           </SelectContent>
                         </Select>
                       </div>
+                    {/if}
+                    {#if problem}
+                      <p id="column-{index}-help" class="mt-1 text-xs text-destructive">
+                        {problem}
+                      </p>
+                    {:else if note}
+                      <p id="column-{index}-help" class="mt-1 text-xs text-muted-foreground">
+                        {note}
+                      </p>
                     {/if}
                   </td>
                   <td
@@ -374,6 +471,17 @@
         <p class="text-xs text-muted-foreground">
           Showing {preview.length} preview rows of {rows.length} total.
         </p>
+
+        {#if check.errors['']}
+          <p class="text-sm text-destructive">{check.errors['']}</p>
+        {/if}
+        {#if attempted && blocked}
+          <p role="alert" class="text-sm text-destructive">
+            Nothing was imported. Fix the {Object.keys(check.errors).filter(Boolean).length
+              ? 'highlighted columns'
+              : 'mapping'} first.
+          </p>
+        {/if}
 
         <div class="flex gap-2">
           <Button type="submit" disabled={uploading}>

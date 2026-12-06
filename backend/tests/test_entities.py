@@ -201,14 +201,14 @@ def test_custom_fields_owner_only_and_mirrored(admin, env):
         json={"entityType": "character", "key": "eyes", "label": "Eyes", "fieldType": "text"},
     )
     assert res.status_code == 201, res.text
-    assert (
-        admin.post(
-            base, json={"entityType": "character", "key": "name", "label": "N", "fieldType": "text"}
-        ).status_code
-        == 400
+    reserved = admin.post(
+        base, json={"entityType": "character", "key": "type", "label": "Type", "fieldType": "text"}
     )
+    assert reserved.status_code == 400
+    assert "'type'" in reserved.json()["detail"] and "'Type'" in reserved.json()["detail"]
     duplicate = {"entityType": "character", "key": "eyes", "label": "Eyes 2", "fieldType": "text"}
-    assert admin.post(base, json=duplicate).status_code == 409
+    res2 = admin.post(base, json=duplicate)
+    assert res2.status_code == 409 and "'eyes'" in res2.json()["detail"]
     meta = json.loads((folder(env, project_id) / "metadata.json").read_text())
     assert [f["key"] for f in meta["fields"]] == ["eyes"]
     assert meta["fields"][0]["entityType"] == "character" and meta["fields"][0]["sortOrder"] == 0

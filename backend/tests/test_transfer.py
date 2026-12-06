@@ -154,7 +154,20 @@ def test_csv_import_creates_updates_and_reports_rows(admin):
     assert res.status_code == 200, res.text
     result = res.json()
     assert (result["created"], result["updated"]) == (2, 3)
-    assert result["errors"] == ["Row 5: missing name", "Row 6: unknown status 'nonsense'"]
+    assert result["errors"] == [
+        {
+            "row": 5,
+            "name": "",
+            "field": "name",
+            "message": "The name is empty. Every row needs a name.",
+        },
+        {
+            "row": 6,
+            "name": "Dee",
+            "field": "status",
+            "message": "'nonsense' is not a status. Use Draft, In Progress (wip) or Complete.",
+        },
+    ]
 
     by_name = {e["name"]: e for e in entities(admin, project_id, "characters")}
     assert set(by_name) == {"Ana Prime", "ben", "Cy", "Eve"}  # a match takes the CSV's name
@@ -302,13 +315,13 @@ def encrypted_zip() -> bytes:
     [
         (b"not a zip", "not a ZIP"),
         (zip_of({"notes/a.md": b"x"}), "project.json"),
-        (zip_of({"project.json": PROJECT, "../evil.md": b"x"}), "Unsafe"),
-        (zip_of({"project.json": PROJECT, ".git/config": b"x"}), "Unsafe"),
-        (zip_of({"project.json": PROJECT}, symlink="link"), "Unsafe"),
+        (zip_of({"project.json": PROJECT, "../evil.md": b"x"}), "'../evil.md' has an unsafe"),
+        (zip_of({"project.json": PROJECT, ".git/config": b"x"}), "unsafe"),
+        (zip_of({"project.json": PROJECT}, symlink="link"), "'link' has an unsafe"),
         (zip_of({"project.json": b"{nope"}), "project.json cannot be read"),
         (zip_of({"project.json": PROJECT, "metadata.json": b"[]"}), "metadata.json"),
-        (zip_of({"project.json": PROJECT, "notes": b"x", "notes/a.md": b"x"}), "Unsafe"),
-        (zip_of({"project.json": PROJECT, "notes/a.md": b"x", "notes": b"x"}), "Unsafe"),
+        (zip_of({"project.json": PROJECT, "notes": b"x", "notes/a.md": b"x"}), "'notes/a.md'"),
+        (zip_of({"project.json": PROJECT, "notes/a.md": b"x", "notes": b"x"}), "'notes' clashes"),
         (zip_of({"project.json": PROJECT, "notes/" + "n" * 300 + ".md": b"x"}), "too long"),
         (damaged_zip(), "damaged"),
         (encrypted_zip(), "Encrypted"),

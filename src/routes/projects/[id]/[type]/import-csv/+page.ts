@@ -1,16 +1,11 @@
 import { error, redirect } from '@sveltejs/kit';
 import { load as get } from '$lib/api';
 import { entitiesPath, fieldsFor, type CustomField } from '$lib/api/entities';
-import type { FieldDef } from '$lib/entityFields';
+import type { TargetField } from '$lib/csvImport';
 import { entityTypeToRoute, routeToEntityType } from '$lib/utils/entityTypes';
 import type { PageLoad } from './$types';
 
-/** A column the CSV can map to: the entity's own columns, then each field. */
-export interface TargetField {
-  key: string;
-  label: string;
-  type: FieldDef['type'];
-}
+export type { TargetField };
 
 export const load: PageLoad = async ({ fetch, params, parent }) => {
   const { user } = await parent();

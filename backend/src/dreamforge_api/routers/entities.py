@@ -314,13 +314,21 @@ def add_field(project_id: str, body: CustomFieldCreate, auth: CurrentAuth, db: D
     key, label = body.key.strip(), body.label.strip()
     if not key or not label:
         raise HTTPException(400, "Key and label are required")
-    if key in service.RESERVED_KEYS or key in ("name", "status", "tags"):
-        raise HTTPException(400, "That key is used by every entity. Choose another.")
+    if key in custom_fields.BUILTIN_KEYS:
+        raise HTTPException(
+            400,
+            f"The key {key!r} (from the label {label!r}) is built in and used by every "
+            "entity. Choose a different label.",
+        )
     if body.field_type not in custom_fields.FIELD_TYPES:
-        raise HTTPException(400, "Invalid field type")
+        raise HTTPException(
+            400,
+            f"{body.field_type!r} is not a field type. Use one of: "
+            + ", ".join(custom_fields.FIELD_TYPES),
+        )
     existing = custom_fields.get_custom_fields(db, project.id, body.entity_type)
     if any(f.key == key for f in existing):
-        raise HTTPException(409, "A field with that key already exists")
+        raise HTTPException(409, f"A field with the key {key!r} already exists")
     record = custom_fields.add_custom_field(
         db,
         project,

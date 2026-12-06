@@ -208,3 +208,15 @@ export function normalizePastedValue(column: GridColumn, raw: string): string | 
   }
   return column.type === 'textarea' || column.type === 'markdown' ? raw.trimEnd() : value;
 }
+
+/** Why `normalizePastedValue` refused a value, for the paste summary. */
+export function pasteProblem(column: GridColumn, raw: string): string {
+  const value = raw.trim();
+  const shown = `"${value.length > 40 ? `${value.slice(0, 37)}...` : value}"`;
+  if (column.key === 'status')
+    return `${shown} is not a status. Use ${STATUS_OPTIONS.map((o) => o.label).join(', ')}.`;
+  if (column.key === 'name') return 'The name cannot be empty.';
+  if (column.type === 'number') return `${shown} is not a number.`;
+  if (column.type === 'boolean') return `${shown} is not yes or no.`;
+  return `${shown} does not fit this column.`;
+}
