@@ -124,6 +124,26 @@ describe('toRow', () => {
   });
 });
 
+describe('toRow edge cases', () => {
+  it('handles field keys named like Object properties and overflowing numbers', () => {
+    const types = new Map<string, TargetField['type']>([
+      ['constructor', 'text'],
+      ['size', 'number']
+    ]);
+    const { row, problems } = toRow(
+      { N: 'Ana', C: 'built', S: '1e309' },
+      2,
+      { N: 'name', C: 'constructor', S: 'size' },
+      types,
+      new Map([['size', 'Size']])
+    );
+    expect(row.fields.constructor).toBe('built');
+    expect(problems.map((p) => p.message)).toEqual([
+      '"1e309" is not a number, so Size was left unchanged.'
+    ]);
+  });
+});
+
 describe('server problems', () => {
   it('maps fields back to CSV columns', () => {
     const problems = serverProblems([{ row: 3, name: 'Dee', field: 'status', message: 'bad' }], {

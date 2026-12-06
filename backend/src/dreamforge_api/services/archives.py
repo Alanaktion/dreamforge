@@ -239,7 +239,6 @@ def run_due_backups() -> None:
 
 def _entry_label(name: str) -> str:
     """A ZIP entry name for an error message, quoted and cut to a readable length."""
-    name = "".join(c if c.isprintable() else "?" for c in name)
     return repr(name if len(name) <= 120 else f"{name[:117]}...")
 
 
@@ -276,7 +275,9 @@ def extract_archive(zip_path: Path, destination: Path) -> None:
             parts = _entry_parts(info)
             key = "/".join(parts)
             if key in seen:
-                raise ArchiveError(f"The ZIP has more than one entry named {_entry_label(key)}")
+                raise ArchiveError(
+                    f"The ZIP entry {_entry_label(info.filename)} duplicates another entry"
+                )
             seen.add(key)
             total = _extract_entry(archive, info, destination.joinpath(*parts), total)
 

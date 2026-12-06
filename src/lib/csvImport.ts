@@ -133,8 +133,8 @@ export function toRow(
   types: Map<string, FieldDef['type']>,
   labels: Map<string, string>
 ): { row: CsvRow; problems: ImportProblem[] } {
-  const mapped: Record<string, string> = {};
-  const sources: Record<string, string[]> = {};
+  const mapped: Record<string, string> = Object.create(null);
+  const sources: Record<string, string[]> = Object.create(null);
   const tags: string[] = [];
   let hasTags = false;
   for (const [header, key] of Object.entries(resolved)) {
@@ -152,7 +152,7 @@ export function toRow(
   }
   const { id, name, body, status: rawStatus, ...rest } = mapped;
   const problems: ImportProblem[] = [];
-  const fields: Record<string, FieldValue> = {};
+  const fields: Record<string, FieldValue> = Object.create(null);
   for (const [key, raw] of Object.entries(rest)) {
     const type = types.get(key);
     const label = labels.get(key) ?? key;
@@ -173,7 +173,7 @@ export function toRow(
     } else if (type === 'number') {
       const value = raw.trim();
       if (value === '') fields[key] = '';
-      else if (Number.isNaN(Number(value))) left('is not a number');
+      else if (!Number.isFinite(Number(value))) left('is not a number');
       else fields[key] = Number(value);
     } else fields[key] = raw;
   }

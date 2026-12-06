@@ -167,7 +167,7 @@
               [header]: `Could not add the field "${label}": ${message(cause)}`
             };
             failed = true;
-            continue;
+            break;
           }
         }
         known.add(key);
@@ -219,7 +219,10 @@
         };
       }
     } catch (cause) {
-      error = `Nothing was imported. ${message(cause)}`;
+      error =
+        cause instanceof ApiError && cause.status < 500
+          ? `Nothing was imported. ${message(cause)}`
+          : `${message(cause)} The import may have partly finished, so check the list before importing again.`;
     } finally {
       uploading = false;
     }

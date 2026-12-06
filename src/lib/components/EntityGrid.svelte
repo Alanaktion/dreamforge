@@ -148,6 +148,8 @@
 
     const matrix = parseClipboardGrid(text);
     const start = activeCell;
+    gridError = '';
+    gridProblems = [];
     let applied = 0;
     let outside = 0;
     const problems: string[] = [];
