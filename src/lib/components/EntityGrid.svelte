@@ -117,7 +117,11 @@
   let shownRows = $derived(rows.slice(rowRange[0], rowRange[1]));
   let stickyCols = $derived(columns.slice(0, STICKY_COLUMNS).map((_, i) => i));
   let activeShown = $derived(
-    !!activeCell && activeCell.row >= rowRange[0] && activeCell.row < rowRange[1]
+    !!activeCell &&
+      activeCell.row >= rowRange[0] &&
+      activeCell.row < rowRange[1] &&
+      (activeCell.col < STICKY_COLUMNS ||
+        (activeCell.col >= colRange[0] && activeCell.col < colRange[1]))
   );
 
   function rangeFrom(start: number) {
@@ -349,6 +353,8 @@
     editing = false;
     activeCell = { row, col };
     if (entity && column) saveCell(entity.id, column, raw);
+    // A blur from scrolling the editor out of view must not scroll back to it.
+    if (move === 'none' && !activeShown) return;
 
     if (move === 'down') moveActive(1, 0);
     else if (move === 'right') moveActive(0, 1);
@@ -629,6 +635,10 @@
                     refOptions={refEntities[column.entityType || ''] || []}
                     href={entityHref(entity)}
                     onCommit={(raw, move) => commitCell(row, col, raw, move)}
+                    onEvicted={(raw) => {
+                      editing = false;
+                      saveCell(entity.id, column, raw);
+                    }}
                     onCancel={() => {
                       editing = false;
                       focusActiveCell();

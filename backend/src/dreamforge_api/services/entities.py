@@ -373,8 +373,8 @@ def scan_project(db: Session, project: Project) -> None:
         return
     with project_lock(project.id):
         forget_index(project.id)
-        sync_project_metadata(db, project)  # writes metadata.json when it is missing
         fingerprint = index_fingerprint(project)
+        sync_project_metadata(db, project)
         rows = {
             row.id: row
             for row in db.exec(select(Entity).where(Entity.project_id == project.id)).all()
@@ -397,5 +397,9 @@ def scan_project(db: Session, project: Project) -> None:
         for entity_id in rows.keys() - seen:
             remove_entity_from_db(db, project.id, entity_id)
         db.commit()
-        with _scanned_guard:
-            _scanned[project.id] = fingerprint
+        # Only when no file changed during the scan, apart from the metadata.json that
+        # sync_project_metadata writes when it is missing.
+        after = index_fingerprint(project)
+        if after == fingerprint or (fingerprint[1] is None and after[2:] == fingerprint[2:]):
+            with _scanned_guard:
+                _scanned[project.id] = after

@@ -45,6 +45,31 @@ def test_shared_lists_fall_back_to_the_capped_loader():
         load_yaml(bomb)
 
 
+def test_merge_key_bombs_hit_the_alias_cap():
+    lines = ["a0: &a0 {x: 1}"]
+    for i in range(1, 31):
+        lines.append(f"a{i}: &a{i} {{!!merge '<<': [*a{i - 1}, *a{i - 1}], y{i}: 1}}")
+    with pytest.raises(yaml.YAMLError):
+        load_yaml("\n".join(lines) + "\n")
+
+
+def test_copies_keep_aliases_shared(tmp_path):
+    lines = ["a0: &a0 [x]"] + [f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 25)]
+    file = tmp_path / "shared.md"
+    file.write_text("---\nid: s\n" + "\n".join(lines) + "\nloop: &loop [*loop]\n---\n")
+    frontmatter, _body = read_markdown_file(file)
+    assert frontmatter["a24"][0] is frontmatter["a24"][1]
+    assert frontmatter["loop"][0] is frontmatter["loop"]
+
+
+def test_sets_are_copied(tmp_path):
+    file = tmp_path / "set.md"
+    file.write_text("---\nid: s\nlabels: !!set {x: null}\n---\n")
+    first, _body = read_markdown_file(file)
+    first["labels"].add("y")
+    assert read_markdown_file(file)[0]["labels"] == {"x"}
+
+
 def test_cache_returns_copies_and_sees_outside_edits(tmp_path):
     file = tmp_path / "a.md"
     file.write_text("---\nid: a\nname: One\ntags:\n  - x\n---\n\nbody\n")
@@ -109,3 +134,28 @@ def test_fixing_a_duplicate_clears_its_problem(admin, env):
     # twin.md is unchanged, so the rescan reads it from the cache.
     (chars / "ana.md").unlink()
     assert admin.get(shell).json()["storageProblems"] == []
+
+
+def test_a_file_changed_during_a_scan_forces_the_next_one(admin, env, monkeypatch):
+    from dreamforge_api.services import entities
+
+    project_id = create(admin)
+    new_entity(admin, project_id)
+    shell = f"/api/projects/{project_id}/shell"
+    admin.get(shell)
+    metadata = folder(env, project_id) / "metadata.json"
+    original_sync = entities.sync_project_metadata
+
+    def sync_then_edit(db, project):
+        original_sync(db, project)
+        metadata.write_text(metadata.read_text() + " ")
+
+    monkeypatch.setattr(entities, "sync_project_metadata", sync_then_edit)
+    assert admin.post(f"/api/projects/{project_id}/sync").status_code == 200
+    monkeypatch.setattr(entities, "sync_project_metadata", original_sync)
+    scans = []
+    original = entities.scan_project
+    monkeypatch.setattr(entities, "scan_project", lambda db, p: (scans.append(1), original(db, p)))
+    admin.get(shell)
+    admin.get(shell)
+    assert scans == [1]

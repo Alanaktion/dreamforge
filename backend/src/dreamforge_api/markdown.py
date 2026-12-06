@@ -158,8 +158,7 @@ if CParser is not None:
 
     class FastLoader(CParser, Core12Constructor, Core12Resolver):
         """libyaml's parser with the same constructor and resolver: about ten times faster.
-        It cannot cap aliases, so a result that reuses a list or mapping (which only an
-        alias can do) is parsed again with ``Loader``."""
+        It cannot cap aliases, so text that holds any alias takes ``Loader`` instead."""
 
         def __init__(self, stream):
             CParser.__init__(self, stream)
@@ -167,28 +166,26 @@ if CParser is not None:
             Core12Resolver.__init__(self)
 
 
-def _shares_containers(value: Any) -> bool:
-    seen: set[int] = set()
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict | list):
-            if id(item) in seen:
+def _has_alias(text: str) -> bool:
+    if "*" not in text:
+        return False
+    parser = FastLoader(text)
+    try:
+        while parser.check_event():
+            if isinstance(parser.get_event(), AliasEvent):
                 return True
-            seen.add(id(item))
-            stack.extend(item.values() if isinstance(item, dict) else item)
-    return False
+        return False
+    finally:
+        parser.dispose()
 
 
 def load_yaml(text: str) -> Any:
     if CParser is not None:
         try:
-            value = yaml.load(text, Loader=FastLoader)  # noqa: S506 - safe, restricted loader
+            if not _has_alias(text):
+                return yaml.load(text, Loader=FastLoader)  # noqa: S506 - safe, restricted
         except yaml.YAMLError:
             pass  # the pure-Python parser decides, and words the error
-        else:
-            if not _shares_containers(value):
-                return value
     return yaml.load(text, Loader=Loader)  # noqa: S506 - Loader is a safe, restricted loader
 
 
@@ -237,12 +234,26 @@ def _signature(st: os.stat_result) -> tuple[int, ...]:
     return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _copy(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _copy(v) for k, v in value.items()}
+def _copy(value: Any, memo: dict[int, Any] | None = None) -> Any:
+    """A deep copy that keeps shared and recursive references shared, as YAML aliases make
+    them, instead of expanding them."""
+    if not isinstance(value, dict | list | set):
+        return value
+    if memo is None:
+        memo = {}
+    if id(value) in memo:
+        return memo[id(value)]
+    if isinstance(value, set):
+        memo[id(value)] = copied = set(value)
+        return copied
     if isinstance(value, list):
-        return [_copy(v) for v in value]
-    return value
+        memo[id(value)] = items = []
+        items.extend(_copy(v, memo) for v in value)
+        return items
+    memo[id(value)] = mapping = {}
+    for k, v in value.items():
+        mapping[k] = _copy(v, memo)
+    return mapping
 
 
 def clear_markdown_cache() -> None:

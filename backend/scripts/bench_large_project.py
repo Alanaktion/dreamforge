@@ -20,6 +20,8 @@ RUNS = int(os.environ.get("BENCH_RUNS", "5"))
 def main() -> None:
     tmp = Path(os.environ.get("BENCH_DIR") or tempfile.mkdtemp(prefix="dreamforge-bench-"))
     tmp.mkdir(parents=True, exist_ok=True)
+    if any(tmp.iterdir()):
+        sys.exit(f"{tmp} is not empty: give BENCH_DIR a new or empty folder")
     os.environ.update(
         DATABASE_PATH=str(tmp / "dreamforge.db"),
         DATA_DIR=str(tmp / "projects"),
@@ -33,12 +35,18 @@ def main() -> None:
     from dreamforge_api.markdown import write_markdown_file
     from dreamforge_api.utils import generate_id, iso_now
 
+    def ok(res, status=200):
+        assert res.status_code == status, (res.request.url, res.status_code, res.text[:200])
+        return res
+
     with TestClient(create_app()) as client:
-        client.post(
-            "/api/auth/login",
-            json={"email": "bench@example.test", "password": "bench-initial-password"},
+        ok(
+            client.post(
+                "/api/auth/login",
+                json={"email": "bench@example.test", "password": "bench-initial-password"},
+            )
         )
-        client.patch(
+        res = client.patch(
             "/api/account",
             json={
                 "currentPassword": "bench-initial-password",
@@ -47,7 +55,8 @@ def main() -> None:
                 "password": "bench-new-password-1",
             },
         )
-        project_id = client.post("/api/projects", json={"name": "Bench"}).json()["id"]
+        ok(res)
+        project_id = ok(client.post("/api/projects", json={"name": "Bench"}), 201).json()["id"]
         api = f"/api/projects/{project_id}"
         types = ["text", "textarea", "number", "tags", "boolean", "date", "markdown"]
         for i in range(FIELDS):
@@ -61,7 +70,8 @@ def main() -> None:
                 },
             )
             assert res.status_code == 201, res.text
-        folder = next((tmp / "projects").iterdir()) / "characters"
+        folder = tmp / "projects" / project_id / "characters"
+        assert folder.parent.is_dir(), folder.parent
         now = iso_now()
         for n in range(ENTITIES):
             fields = {}
@@ -108,7 +118,7 @@ def main() -> None:
             return res
 
         print(f"{ENTITIES} characters x {FIELDS} fields, {RUNS} runs each", flush=True)
-        timed("GET shell (reindex)", lambda: client.get(f"{api}/shell"))
+        timed("GET shell (first scans, rest skip)", lambda: client.get(f"{api}/shell"))
         listing = timed("GET characters list", lambda: client.get(f"{api}/entities/characters"))
         entity = listing.json()["entities"][ENTITIES // 2]
         path = f"{api}/entities/characters/{entity['id']}"
@@ -123,9 +133,13 @@ def main() -> None:
         )
 
         def edit_then_shell():
-            client.patch(path, json={"fields": {"field1": f"x{next(counter)}"}, "overwrite": True})
+            ok(
+                client.patch(
+                    path, json={"fields": {"field1": f"x{next(counter)}"}, "overwrite": True}
+                )
+            )
             start = time.perf_counter()
-            res = client.get(f"{api}/shell")
+            res = ok(client.get(f"{api}/shell"))
             res.elapsed_ms = (time.perf_counter() - start) * 1000
             return res
 

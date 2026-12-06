@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import EntityThumbnail from '$lib/components/EntityThumbnail.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import * as Popover from '$lib/components/ui/popover';
@@ -27,6 +28,7 @@
     refOptions = [],
     href,
     onCommit,
+    onEvicted,
     onCancel,
     onOpenPanel
   }: {
@@ -41,6 +43,8 @@
     refOptions?: { id: string; name: string; primaryImageUrl?: string | null }[];
     href?: string;
     onCommit: (raw: string, move: Move) => void;
+    /** The open editor scrolled out of the rendered window: save without moving focus. */
+    onEvicted?: (raw: string) => void;
     onCancel: () => void;
     onOpenPanel: () => void;
   } = $props();
@@ -82,8 +86,17 @@
   function commitOnBlur() {
     if (resolved) return;
     resolved = true;
-    onCommit(draft, 'none');
+    if (editorEl && !editorEl.isConnected && onEvicted) onEvicted(draft);
+    else onCommit(draft, 'none');
   }
+
+  // Firefox and Safari fire no blur when a focused element is removed.
+  onDestroy(() => {
+    if (editing && !resolved && column.key !== 'status') {
+      resolved = true;
+      onEvicted?.(draft);
+    }
+  });
 
   $effect(() => {
     if (editing && editorEl) {
