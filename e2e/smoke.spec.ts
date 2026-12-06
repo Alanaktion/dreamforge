@@ -272,7 +272,11 @@ test('dashboard, writing goal, plotlines and the timeline', async ({ page }, tes
   await page.getByLabel('Delete Epilogue').click();
   await expect(beats.getByRole('listitem')).toHaveCount(15);
   await page.getByLabel('Plotline title').fill('Main arc, revised');
+  const renamed = page.waitForResponse(
+    (r) => r.request().method() === 'PATCH' && /\/plotlines\/[^/]+$/.test(new URL(r.url()).pathname)
+  );
   await page.getByRole('button', { name: 'Save' }).click();
+  expect((await renamed).ok()).toBe(true);
   await page.goto(`${project}/plots`);
   await expect(page.getByText('Main arc, revised')).toBeVisible();
   await expect(page.getByText('15 beats · 1 linked to scenes')).toBeVisible();
