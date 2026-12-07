@@ -9,7 +9,7 @@ from test_projects import create
 from dreamforge_api.services import git_sync
 
 
-def git(cwd, *args):
+def git(cwd, *args, **extra_env):
     return subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -23,6 +23,7 @@ def git(cwd, *args):
             "GIT_COMMITTER_NAME": "Other",
             "GIT_COMMITTER_EMAIL": "other@example.test",
             "GIT_ALLOW_PROTOCOL": "file",
+            **extra_env,
         },
     ).stdout
 
@@ -356,7 +357,9 @@ def test_images_go_to_lfs(admin, env, remote):
     assert len(tracked) == 2 and all(name.startswith("images/") for name in tracked)
 
     other = Path(env) / "lfs-clone"
-    git(env, "clone", "--quiet", remote.as_uri(), str(other))
+    # Where git-lfs is installed system-wide (as on CI runners) a clone would download the
+    # files; skip that to see what the repository itself stores.
+    git(env, "clone", "--quiet", remote.as_uri(), str(other), GIT_LFS_SKIP_SMUDGE="1")
     pointer = next((other / "images").iterdir()).read_bytes()
     assert pointer.startswith(b"version https://git-lfs.github.com/spec/v1")
 
