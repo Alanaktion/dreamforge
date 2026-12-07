@@ -27,6 +27,8 @@ export interface GitStatus {
   lastStatus: 'ok' | 'error' | 'conflict' | null;
   lastError: string | null;
   pendingChanges: number;
+  /** Edits saved in git while an interrupted merge was repaired. */
+  recoveredRefs: string[];
   history: GitCommit[];
 }
 

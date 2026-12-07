@@ -945,6 +945,7 @@ class GitStatus(Model):
     last_status: str | None = None
     last_error: str | None = None
     pending_changes: int = 0
+    recovered_refs: list[str] = []
     history: list[GitCommitOut] = []
 
 

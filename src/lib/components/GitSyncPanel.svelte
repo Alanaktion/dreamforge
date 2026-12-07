@@ -249,6 +249,15 @@
           {actionError ?? status.lastError}
         </p>
       {/if}
+      {#if status.recoveredRefs?.length}
+        <div role="status" class="mt-2 rounded-md border border-border p-2 text-sm">
+          Edits made while an interrupted merge was being repaired were saved in git, not in the
+          project. View them on the server with <code>git show &lt;ref&gt;</code>:
+          <ul class="mt-1 font-mono text-xs">
+            {#each status.recoveredRefs as ref (ref)}<li>{ref}</li>{/each}
+          </ul>
+        </div>
+      {/if}
       {#if status.lastStatus === 'conflict'}
         <div class="mt-2 flex flex-wrap gap-3">
           <Button variant="outline" disabled={working !== null} onclick={() => syncNow('ours')}>

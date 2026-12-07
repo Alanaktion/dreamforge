@@ -371,7 +371,10 @@ def test_failed_undo_pauses_until_repaired(admin, env, remote, monkeypatch):
     assert "edited while paused" in git(base, "show", f"{ref}:characters/{tracked.name}")
     assert not (base / "extra.txt").exists() and not (base / "notes" / "while-paused.md").exists()
     assert not (base / ".git" / git_sync.RESTORE_MARKER).exists()
+    assert set(refs) <= set(status(admin, project_id)["recoveredRefs"])
+    assert ref in status(admin, project_id)["lastError"]
     assert admin.post(commit_url, json={}).json() == {"committed": False}
+    assert set(refs) <= set(status(admin, project_id)["recoveredRefs"])
     assert sync(admin, project_id).status_code == 200
     assert (base / "extra.txt").read_text() == "remote\n"
 
@@ -429,3 +432,22 @@ def test_images_go_to_lfs(admin, env, remote):
 
     setup(admin, project_id, remote.as_uri(), lfs=False)
     assert not (base / ".gitattributes").exists()
+
+
+def test_repair_through_automatic_run_is_shown(admin, env, remote, monkeypatch):
+    project_id = create(admin)
+    setup(admin, project_id, remote.as_uri(), autoCommitMinutes=5)
+    sync(admin, project_id)
+    base = folder(env, project_id)
+    head = git(base, "rev-parse", "HEAD").strip()
+    (base / ".git" / git_sync.RESTORE_MARKER).write_text(head + "\n")
+    (base / "notes" / "pending.md").write_text("pending\n")
+
+    git_sync.run_due()
+    git_sync._last_auto[project_id] -= 301
+    git_sync.run_due()
+    current = status(admin, project_id)
+    [ref] = current["recoveredRefs"]
+    assert current["lastStatus"] == "error" and ref in current["lastError"]
+    assert git(base, "show", f"{ref}:notes/pending.md") == "pending\n"
+    assert not (base / "notes" / "pending.md").exists()

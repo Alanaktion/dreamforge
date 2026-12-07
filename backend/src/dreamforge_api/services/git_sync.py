@@ -593,7 +593,11 @@ def _guarded_config(project_id: str) -> GitConfig:
         raise GitSyncError("Git sync is not set up for this project")
     if (config.base / ".git").exists():
         _remove_stale_lock(config)
-        _repair_interrupted_merge(config)
+        try:
+            _repair_interrupted_merge(config)
+        except GitSyncError as error:
+            _record(project_id, last_status="error", last_error=str(error))
+            raise
     return config
 
 
@@ -669,6 +673,17 @@ def history(config: GitConfig) -> list[dict[str, str]]:
                 {"hash": parts[0], "author": parts[1], "date": parts[2], "message": parts[3]}
             )
     return entries
+
+
+def recovered_refs(config: GitConfig) -> list[str]:
+    """Edits saved while repairing an interrupted merge. They stay listed (and in git) until
+    the owner deletes the refs."""
+    if not (config.base / ".git").exists():
+        return []
+    result = _git(
+        config, "for-each-ref", "--format=%(refname)", "refs/dreamforge/recovered/", check=False
+    )
+    return [line for line in result.stdout.splitlines() if line]
 
 
 def pending_changes(config: GitConfig) -> int:

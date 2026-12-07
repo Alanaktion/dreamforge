@@ -67,6 +67,7 @@ def status(project_id: str, auth: CurrentAuth, db: Db):
         "last_error": row.last_error,
         "pending_changes": git_sync.pending_changes(config) if config else 0,
         "history": git_sync.history(config) if config else [],
+        "recovered_refs": git_sync.recovered_refs(config) if config else [],
     }
 
 
