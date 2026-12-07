@@ -472,13 +472,8 @@
   });
 </script>
 
-<p class="mb-2 text-xs text-muted-foreground">
-  Click a cell, then use arrow keys to move. Type or press Enter to edit, Enter/Tab to commit,
-  Escape to cancel, Space to toggle checkboxes, Delete to clear. Ctrl/⌘+D fills down, and you can
-  paste cells copied from a spreadsheet. Click a column header to sort.
-</p>
 <div
-  class="max-h-[calc(100dvh-8rem)] overflow-auto rounded-lg border border-border"
+  class="min-h-0 overflow-auto rounded-lg border border-border"
   use:scrollTracker
   bind:this={gridEl}
   onscroll={onGridScroll}

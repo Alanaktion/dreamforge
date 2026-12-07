@@ -11,7 +11,9 @@
   import Editor from '$lib/components/Editor.svelte';
   import EntityCardList from '$lib/components/EntityCardList.svelte';
   import EntityGrid from '$lib/components/EntityGrid.svelte';
-  import GridColumnsMenu from '$lib/components/GridColumnsMenu.svelte';
+  import EntityListMenu from '$lib/components/EntityListMenu.svelte';
+  import TagFilterMenu from '$lib/components/TagFilterMenu.svelte';
+  import * as Popover from '$lib/components/ui/popover/index.js';
   import {
     buildGridColumns,
     applyCellValue,
@@ -25,7 +27,7 @@
   import { filterEntities, collectTags, type EntitySort } from '$lib/utils/entityFilter';
   import { cn } from '$lib/utils';
   import type { EntityType } from '$lib/types';
-  import { Plus, Search, Undo2, Download, Upload, LayoutList, Table2 } from '@lucide/svelte';
+  import { Plus, Search, Undo2, LayoutList, Table2, CircleHelp } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
@@ -317,74 +319,129 @@
   >
 </svelte:head>
 
-<div class="mx-auto p-6" class:max-w-5xl={layout !== 'table'}>
-  <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-    <div>
-      <h1 class="text-2xl font-bold">
-        {page.data?.entityType ? ENTITY_PLURAL[page.data.entityType as EntityType] : 'Entities'}
-      </h1>
-      <p class="text-sm text-muted-foreground">
-        {page.data?.projectName || 'Project'}
-      </p>
-    </div>
-    <div class="flex items-center gap-2">
-      {#if layout === 'table'}
-        <GridColumnsMenu
-          columns={gridColumns}
-          visible={visibleKeys}
-          customized={columnChoice !== null}
-          onChange={chooseColumns}
-          onReset={resetColumns}
+<div
+  class={cn(
+    'mx-auto',
+    layout === 'table' ? 'flex h-full min-h-80 flex-col p-3 sm:p-4' : 'max-w-5xl p-4 sm:p-6'
+  )}
+>
+  <div class="mb-3 flex shrink-0 flex-wrap items-center gap-2">
+    <h1 class="order-1 mr-1 text-lg font-semibold">
+      {page.data?.entityType ? ENTITY_PLURAL[page.data.entityType as EntityType] : 'Entities'}
+    </h1>
+    <div class="order-3 flex w-full flex-wrap items-center gap-2 sm:order-2 sm:w-auto">
+      <div class="relative min-w-40 flex-1 sm:w-56 sm:flex-none">
+        <Search
+          class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
         />
+        <input
+          type="search"
+          placeholder="Search by name..."
+          aria-label="Search by name"
+          bind:value={searchQuery}
+          class="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-2 text-sm"
+        />
+      </div>
+      <select
+        bind:value={statusFilter}
+        aria-label="Filter by status"
+        class="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+      >
+        <option value="">Any status</option>
+        {#each STATUS_OPTIONS as option (option.value)}
+          <option value={option.value}>{option.label}</option>
+        {/each}
+      </select>
+      {#if availableTags.length > 0}
+        <TagFilterMenu tags={availableTags} selected={tagFilters} onToggle={toggleTag} />
       {/if}
-      <div class="flex rounded-lg border border-border overflow-hidden">
+      <span class="text-xs text-muted-foreground" aria-live="polite">
+        {entities.length} of {allEntities.length}
+      </span>
+      {#if filtersActive}
+        <Button size="xs" variant="ghost" onclick={clearFilters}>Clear</Button>
+      {/if}
+    </div>
+
+    <div class="order-2 ml-auto flex items-center gap-1 sm:order-3">
+      {#if layout === 'table'}
+        <Popover.Root>
+          <Popover.Trigger>
+            {#snippet child({ props })}
+              <Button {...props} variant="ghost" size="icon-sm" aria-label="Table tips">
+                <CircleHelp class="h-4 w-4" />
+              </Button>
+            {/snippet}
+          </Popover.Trigger>
+          <Popover.Content class="w-80 gap-2 text-xs" align="end">
+            <p class="font-medium text-sm">Working in the table</p>
+            <ul class="list-disc space-y-1 pl-4 text-muted-foreground">
+              <li>Click a cell, then use the arrow keys to move.</li>
+              <li>Type or press Enter to edit. Enter or Tab commits, Escape cancels.</li>
+              <li>Space toggles checkboxes, Delete clears a cell.</li>
+              <li>Ctrl/⌘+D fills down. Paste cells copied from a spreadsheet.</li>
+              <li>Click a column header to sort.</li>
+            </ul>
+          </Popover.Content>
+        </Popover.Root>
+      {/if}
+      <div
+        class="flex overflow-hidden rounded-lg border border-border"
+        role="group"
+        aria-label="Layout"
+      >
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           onclick={() => setLayout('cards')}
           class={cn('rounded-none', layout === 'cards' && 'bg-secondary')}
           aria-label="Card layout"
+          title="Cards"
           aria-pressed={layout === 'cards'}
         >
           <LayoutList class="h-4 w-4" />
-          Cards
         </Button>
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           onclick={() => setLayout('table')}
           class={cn('rounded-none', layout === 'table' && 'bg-secondary')}
           aria-label="Table layout"
+          title="Table"
           aria-pressed={layout === 'table'}
         >
           <Table2 class="h-4 w-4" />
-          Table
         </Button>
       </div>
-      <Button variant="outline" onclick={downloadCsv}>
-        <Download class="h-4 w-4" />
-        Export CSV
-      </Button>
+      <EntityListMenu
+        {sort}
+        onSort={(s) => (sort = s)}
+        onExport={downloadCsv}
+        importHref={canEdit ? `/projects/${page.params.id}/${route}/import-csv` : null}
+        columns={layout === 'table'
+          ? {
+              all: gridColumns,
+              visible: visibleKeys,
+              customized: columnChoice !== null,
+              onChange: chooseColumns,
+              onReset: resetColumns
+            }
+          : null}
+      />
       {#if canEdit}
-        <Button
-          variant="outline"
-          href="/projects/{page.params.id}/{entityTypeToRoute(
-            page.data?.entityType || 'character'
-          )}/import-csv"
-        >
-          <Upload class="h-4 w-4" />
-          Import CSV
-        </Button>
-        <Button onclick={() => (showCreate = !showCreate)}>
+        <Button size="sm" onclick={() => (showCreate = !showCreate)}>
           <Plus class="h-4 w-4" />
-          New {page.data?.entityType ? ENTITY_LABELS[page.data.entityType as EntityType] : ''}
+          <span class="sr-only sm:not-sr-only"
+            >New {page.data?.entityType
+              ? ENTITY_LABELS[page.data.entityType as EntityType]
+              : ''}</span
+          >
         </Button>
       {/if}
     </div>
   </div>
-
   {#if showCreate && canEdit}
-    <div class="mb-6 rounded-lg border border-border bg-card p-4">
+    <div class="mb-4 shrink-0 rounded-lg border border-border bg-card p-4">
       <form onsubmit={submitCreate} class="space-y-4">
         <div class="space-y-1.5">
           <Label for="name">Name</Label>
@@ -475,7 +532,7 @@
   {/if}
 
   {#if canEdit && (layout === 'cards' || entities.length === 0)}
-    <form class="mb-4" onsubmit={submitQuick}>
+    <form class="mb-4 shrink-0" onsubmit={submitQuick}>
       <div class="relative">
         <Plus class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <input
@@ -499,71 +556,6 @@
     </form>
   {/if}
 
-  <div class="mb-4 space-y-3">
-    <div class="relative">
-      <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-      <input
-        type="search"
-        placeholder="Search by name..."
-        bind:value={searchQuery}
-        class="w-full rounded-lg border border-input bg-background py-2 pl-9 pr-3 text-sm"
-      />
-    </div>
-
-    <div class="flex flex-wrap items-center gap-1.5">
-      <Button
-        size="xs"
-        variant={statusFilter === '' ? 'default' : 'outline'}
-        onclick={() => (statusFilter = '')}
-      >
-        All
-      </Button>
-      {#each STATUS_OPTIONS as option (option.value)}
-        <Button
-          size="xs"
-          variant={statusFilter === option.value ? 'default' : 'outline'}
-          onclick={() => (statusFilter = statusFilter === option.value ? '' : option.value)}
-        >
-          {option.label}
-        </Button>
-      {/each}
-
-      <span class="mx-1 h-4 w-px bg-border"></span>
-
-      <select
-        bind:value={sort}
-        aria-label="Sort entities"
-        class="h-7 rounded-lg border border-input bg-background px-2 text-xs"
-      >
-        <option value="modified">Recently edited</option>
-        <option value="created">Recently created</option>
-        <option value="name">Name A–Z</option>
-      </select>
-
-      <span class="ml-auto text-xs text-muted-foreground">
-        {entities.length} of {allEntities.length}
-      </span>
-      {#if filtersActive}
-        <Button size="xs" variant="ghost" onclick={clearFilters}>Clear</Button>
-      {/if}
-    </div>
-
-    {#if availableTags.length > 0}
-      <div class="flex flex-wrap items-center gap-1.5">
-        {#each availableTags as { tag, count } (tag)}
-          <Button
-            size="xs"
-            variant={tagFilters.includes(tag) ? 'default' : 'outline'}
-            onclick={() => toggleTag(tag)}
-          >
-            {tag}
-            <span class="text-[10px] opacity-70">{count}</span>
-          </Button>
-        {/each}
-      </div>
-    {/if}
-  </div>
-
   {#if layout === 'cards'}
     <EntityCardList
       {entities}
@@ -576,21 +568,23 @@
       }}
     />
   {:else}
-    <EntityGrid
-      rows={gridRows}
-      entities={allEntities}
-      columns={shownColumns}
-      sort={gridSort}
-      onSort={toggleGridSort}
-      onAddRow={addGridRow}
-      projectId={page.params.id || ''}
-      {route}
-      {canEdit}
-      {emptyMessage}
-      refEntities={page.data?.refEntities || {}}
-      {entityHref}
-      onSaved={applySavedCell}
-    />
+    <div class="flex min-h-0 flex-1 flex-col">
+      <EntityGrid
+        rows={gridRows}
+        entities={allEntities}
+        columns={shownColumns}
+        sort={gridSort}
+        onSort={toggleGridSort}
+        onAddRow={addGridRow}
+        projectId={page.params.id || ''}
+        {route}
+        {canEdit}
+        {emptyMessage}
+        refEntities={page.data?.refEntities || {}}
+        {entityHref}
+        onSaved={applySavedCell}
+      />
+    </div>
   {/if}
 </div>
 
