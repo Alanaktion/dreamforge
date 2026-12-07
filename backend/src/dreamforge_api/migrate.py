@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 from .db import raw_connect
 
-LATEST_VERSION = 3
+LATEST_VERSION = 4
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -174,6 +174,28 @@ UPDATE users SET is_admin = 1
 PRAGMA user_version = 3;
 """
 
+V4 = """
+CREATE TABLE IF NOT EXISTS project_git (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  remote_url TEXT,
+  branch TEXT NOT NULL DEFAULT 'main',
+  username TEXT,
+  token TEXT,
+  auto_commit_minutes INTEGER NOT NULL DEFAULT 0,
+  auto_sync INTEGER NOT NULL DEFAULT 1,
+  lfs INTEGER NOT NULL DEFAULT 0,
+  author_name TEXT NOT NULL DEFAULT 'DreamForge',
+  author_email TEXT NOT NULL DEFAULT 'dreamforge@localhost',
+  last_commit_at TEXT,
+  last_sync_at TEXT,
+  last_status TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+PRAGMA user_version = 4;
+"""
+
 
 def _run(conn: sqlite3.Connection, script: str) -> None:
     # executescript() would COMMIT the surrounding transaction, so run statements one by one.
@@ -230,3 +252,5 @@ def migrate(conn: sqlite3.Connection | None = None) -> None:
             _add_column(conn, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0")
             _add_column(conn, "users", "disabled", "INTEGER NOT NULL DEFAULT 0")
             _run(conn, V3)
+        if version < 4:
+            _run(conn, V4)

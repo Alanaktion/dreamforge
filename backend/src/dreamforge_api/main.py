@@ -24,6 +24,7 @@ from .routers import (
     auth,
     dashboard,
     entities,
+    git,
     health,
     images,
     invites,
@@ -35,6 +36,7 @@ from .routers import (
     transfer,
     trash,
 )
+from .services import git_sync
 from .services.archives import remove_stale_snapshots, run_due_backups
 from .services.seed import seed
 from .services.sessions import purge_expired_sessions
@@ -92,10 +94,24 @@ async def _backup_loop() -> None:
             log.exception("Backup pass failed")
 
 
+async def _git_loop() -> None:
+    """Automatic git commits and syncs, checked every minute (see services/git_sync.py)."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(git_sync.run_due)
+        except Exception:  # keep the loop alive; each project's errors are logged already
+            log.exception("Git sync pass failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     startup()
-    tasks = [asyncio.create_task(_purge_daily()), asyncio.create_task(_backup_loop())]
+    tasks = [
+        asyncio.create_task(_purge_daily()),
+        asyncio.create_task(_backup_loop()),
+        asyncio.create_task(_git_loop()),
+    ]
     yield
     for task in tasks:
         task.cancel()
@@ -178,6 +194,7 @@ def create_app() -> FastAPI:
         search,
         trash,
         transfer,
+        git,
     ):
         app.include_router(module.router, prefix="/api")
     app.include_router(health.router)  # /healthz, for existing container health checks

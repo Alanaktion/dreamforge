@@ -146,6 +146,31 @@ limit. Export packs the project files and portable metadata; instance users,
 sessions, and membership remain instance-local. Store a database backup separately
 if you need to recover instance accounts and permissions.
 
+## Git sync
+
+A project owner can turn on **Git sync** in project settings, which works like
+SilverBullet's git plugin: the project folder becomes a git repository, and each sync
+stages every file, commits it ("Snapshot"), pulls the remote branch and pushes.
+Optionally it commits automatically every N minutes, and pulls and pushes each time too.
+Without a remote it keeps local history only.
+
+- HTTPS remotes authenticate with a username and access token saved in the database
+  (never in the project folder or `.git/config`). For GitHub, use a fine-grained token
+  with read and write access to the repository's contents.
+- SSH remotes use the server's SSH setup. In Docker, mount a key and set `GIT_SSH_COMMAND`,
+  for example `ssh -i /data/ssh/id_ed25519 -o UserKnownHostsFile=/data/ssh/known_hosts`.
+- **Store images in Git LFS** (optional, needs `git-lfs` on the server, which the Docker
+  image includes) keeps `images/` (and future `attachments/`) out of the git history
+  through a managed block in `.gitattributes`. The remote must support LFS.
+- Connect a project to an empty repository, or to one it synced with before. A remote
+  with unrelated history is refused.
+- If the remote's changes conflict with the project's, the merge is undone and nothing
+  changes; sync again keeping either this project's or the remote's version of the
+  conflicting lines.
+- `GIT_SYNC=false` turns the feature off. `GIT_SYNC_PROTOCOLS` (default `https,ssh`) lists
+  the protocols remotes may use; `GIT_SYNC_TIMEOUT` (default 300) limits each fetch or push
+  in seconds.
+
 ## Deploying behind a reverse proxy
 
 Set `ORIGIN` to the exact externally visible URL, including scheme and port, such

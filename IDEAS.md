@@ -229,6 +229,19 @@ Per-type CSV import already exists (`src/routes/projects/[id]/[type]/import-csv/
 
 - The project export (`src/routes/projects/[id]/export/+server.ts`) produces a ZIP, but there is no way to import it back as a new project (backup/restore, moving between instances)
 
+### New project from a git repository
+
+**Files:** `backend/src/dreamforge_api/services/git_sync.py`, `backend/src/dreamforge_api/services/archives.py` (`restore_project`)
+
+Git sync can only connect a project to an empty repository or one it synced with before. Importing would let a project move between instances, or start from a repository someone shares.
+
+1. On the projects page, "New project from git": remote URL, branch, username and token (the same fields as git sync, the same protocol limits).
+2. Clone into a temporary folder beside `DATA_DIR` with no lock held (`--no-checkout`, then check out with `core.symlinks=false` and hooks off; `git lfs fetch` first when the repository uses LFS). Enforce restore's limits on file count and size.
+3. Validate like a ZIP restore: `project.json` at the root, safe names, no symlinks, no unexpected dotfiles beyond `.git`, `.gitattributes` and `.trash`.
+4. Keep the repository's ids. If `project.json`'s id already exists on this instance (an import of a project that is still here), ask whether to make a copy with a new id (rewriting `projectId` in `project.json`, `story.json` and plotlines, as restore does, and committing that change) or cancel.
+5. Move the folder into `DATA_DIR`, create the project row owned by the importer, run `scan_project`, and save the `project_git` row so the new project keeps syncing with the repository.
+6. Comments and bookmarks in `metadata.json` name user ids from the source instance; drop or reassign rows whose users do not exist here (the ZIP restore has the same gap).
+
 ## Cross-Project Import / Duplicate
 
 **Files:** `backend/src/dreamforge_api/services/import_project.py`, `src/routes/projects/[id]/import/`
