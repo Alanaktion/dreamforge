@@ -312,6 +312,45 @@ def test_timed_out_merge_is_undone(admin, env, remote, monkeypatch):
     assert (base / "extra.txt").read_text() == "remote\n"
 
 
+def test_failed_undo_pauses_until_repaired(admin, env, remote, monkeypatch):
+    project_id = create(admin)
+    setup(admin, project_id, remote.as_uri())
+    sync(admin, project_id)
+    other = clone(env, remote)
+    (other / "extra.txt").write_text("remote\n")
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "Remote file")
+    git(other, "push", "--quiet", "origin", "main")
+    new_entity(admin, project_id)
+
+    base = folder(env, project_id)
+    real = git_sync._git
+
+    def broken(config, *args, **kwargs):
+        if args[:2] == ("merge", "--no-edit"):
+            (base / "extra.txt").write_text("half merged\n")
+            raise git_sync.GitTimeout("git merge took longer than 120 seconds")
+        if args[0] == "reset":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: disk trouble")
+        return real(config, *args, **kwargs)
+
+    monkeypatch.setattr(git_sync, "_git", broken)
+    res = sync(admin, project_id)
+    assert res.status_code == 409 and "paused" in res.json()["detail"]
+    assert (base / ".git" / git_sync.RESTORE_MARKER).exists()
+    commit_url = f"/api/projects/{project_id}/git/commit"
+    assert admin.post(commit_url, json={}).status_code == 409
+    log = git(base, "log", "--format=%s")
+    assert "half merged" not in git(base, "show", "HEAD", "--stat") and "Remote file" not in log
+
+    monkeypatch.setattr(git_sync, "_git", real)
+    assert admin.post(commit_url, json={}).json() == {"committed": False}
+    assert not (base / "extra.txt").exists()
+    assert not (base / ".git" / git_sync.RESTORE_MARKER).exists()
+    assert sync(admin, project_id).status_code == 200
+    assert (base / "extra.txt").read_text() == "remote\n"
+
+
 def test_stale_index_lock_is_cleared(admin, env):
     project_id = create(admin)
     setup(admin, project_id, "")

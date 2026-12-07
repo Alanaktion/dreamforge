@@ -47,6 +47,7 @@ Prefer = Literal["ours", "theirs"]
 SNAPSHOT_MESSAGE = "Snapshot"
 MERGE_MESSAGE = "Merge remote changes"
 HISTORY_LENGTH = 20
+RESTORE_MARKER = "dreamforge-restore"
 EXCLUDE = "*.tmp\n.*.tmp\n*.corrupt-*\nbackup-settings.json\n.DS_Store\n"
 _CREDENTIAL_HELPER = (
     '!f() { test "$1" = get || exit 0; '
@@ -353,6 +354,8 @@ def _merge(config: GitConfig, prefer: Prefer | None) -> tuple[bool, bool]:
     with project_lock(config.project_id):
         committed = _stage_and_commit(config, SNAPSHOT_MESSAGE)  # writes since the commit
         before = _head(config)
+        if before is None:
+            raise GitSyncError("Nothing has been committed yet")
         if _git(config, "merge-base", "--is-ancestor", remote, "HEAD", check=False).returncode == 0:
             return False, committed
         if _git(config, "merge-base", "HEAD", remote, check=False).returncode != 0:
@@ -366,8 +369,11 @@ def _merge(config: GitConfig, prefer: Prefer | None) -> tuple[bool, bool]:
             args += ["-X", prefer]
         try:
             result = _git(config, *args, remote, check=False)
-        except GitTimeout:
-            _restore(config, before)
+        except GitTimeout as cause:
+            try:
+                _restore(config, before)
+            except GitSyncError as failure:
+                raise failure from cause
             raise
         if result.returncode != 0:
             conflicted = _git(config, "diff", "--name-only", "--diff-filter=U", check=False)
@@ -386,15 +392,33 @@ def _remove_stale_lock(config: GitConfig) -> None:
     (config.base / ".git" / "index.lock").unlink(missing_ok=True)
 
 
-def _restore(config: GitConfig, head: str | None) -> None:
+def _restore(config: GitConfig, head: str) -> None:
     """Undo a merge that was killed part way. Everything was committed just before it, under
     the same project lock, so resetting to that commit (and removing files the merge added)
-    loses nothing; ignored files are kept."""
+    loses nothing; ignored files are kept. Until the reset succeeds a marker holds the
+    commit, and every sync or commit repairs first rather than commit a half-merged tree."""
+    marker = config.base / ".git" / RESTORE_MARKER
+    marker.write_text(head + "\n")
     _remove_stale_lock(config)
     (config.base / ".git" / "MERGE_HEAD").unlink(missing_ok=True)
-    if head is not None:
-        _git(config, "reset", "--quiet", "--hard", head, check=False)
-        _git(config, "clean", "--quiet", "--force", "-d", check=False)
+    try:
+        reset = _git(config, "reset", "--quiet", "--hard", head, check=False)
+        if reset.returncode != 0:
+            raise GitSyncError(_describe("reset", reset))
+        _git(config, "clean", "--quiet", "--force", "-d")
+    except GitSyncError as cause:
+        raise GitSyncError(
+            "An interrupted merge could not be undone, so syncing and committing are paused "
+            f"until it is. Each sync tries the repair again. ({cause})"
+        ) from cause
+    marker.unlink()
+
+
+def _repair_interrupted_merge(config: GitConfig) -> None:
+    marker = config.base / ".git" / RESTORE_MARKER
+    if marker.exists():
+        with project_lock(config.project_id):
+            _restore(config, marker.read_text().strip())
 
 
 def _fetch(config: GitConfig) -> bool:
@@ -536,6 +560,7 @@ def _guarded_config(project_id: str) -> GitConfig:
         raise GitSyncError("Git sync is not set up for this project")
     if (config.base / ".git").exists():
         _remove_stale_lock(config)
+        _repair_interrupted_merge(config)
     return config
 
 
