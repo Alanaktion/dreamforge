@@ -347,10 +347,26 @@ def test_failed_undo_pauses_until_repaired(admin, env, remote, monkeypatch):
     tracked = next((base / "characters").iterdir())
     tracked.write_text(tracked.read_text() + "edited while paused\n")
 
+    def clean_fails(config, *args, **kwargs):
+        if args[0] == "clean":
+            raise git_sync.GitSyncError("git clean failed: disk trouble")
+        return real(config, *args, **kwargs)
+
+    monkeypatch.setattr(git_sync, "_git", clean_fails)
+    res = admin.post(commit_url, json={})
+    assert res.status_code == 409 and "paused" in res.json()["detail"]
+
     monkeypatch.setattr(git_sync, "_git", real)
     res = admin.post(commit_url, json={})
     assert res.status_code == 409
-    ref = res.json()["detail"].split("saved in git as ")[1].split(" ")[0]
+    refs = res.json()["detail"].split("saved in git as ")[1].split(" (see")[0].split(", ")
+    # Every attempt's ref is named, including one whose undo failed afterwards (clean).
+    assert len(refs) == 2
+    [ref] = [
+        r
+        for r in refs
+        if "edited while paused" in git(base, "show", f"{r}:characters/{tracked.name}")
+    ]
     assert git(base, "show", f"{ref}:notes/while-paused.md") == "new file\n"
     assert "edited while paused" in git(base, "show", f"{ref}:characters/{tracked.name}")
     assert not (base / "extra.txt").exists() and not (base / "notes" / "while-paused.md").exists()

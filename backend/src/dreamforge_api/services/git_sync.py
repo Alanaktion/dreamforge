@@ -392,13 +392,15 @@ def _remove_stale_lock(config: GitConfig) -> None:
     (config.base / ".git" / "index.lock").unlink(missing_ok=True)
 
 
-def _restore(config: GitConfig, head: str) -> None:
+def _restore(config: GitConfig, head: str) -> list[str]:
     """Undo a merge that was killed part way. Everything was committed just before it, under
     the same project lock, so resetting to that commit (and removing files the merge added)
-    loses nothing; ignored files are kept. Until the reset succeeds a marker holds the
-    commit, and every sync or commit repairs first rather than commit a half-merged tree."""
+    loses nothing; ignored files are kept. Until the undo succeeds a marker holds the commit
+    (first line) and any refs where edits were saved meanwhile (later lines), and every sync
+    or commit repairs first rather than commit a half-merged tree. Returns those refs."""
     marker = config.base / ".git" / RESTORE_MARKER
-    marker.write_text(head + "\n")
+    if not marker.exists():
+        marker.write_text(head + "\n")
     _remove_stale_lock(config)
     (config.base / ".git" / "MERGE_HEAD").unlink(missing_ok=True)
     try:
@@ -411,25 +413,31 @@ def _restore(config: GitConfig, head: str) -> None:
             "An interrupted merge could not be undone, so syncing and committing are paused "
             f"until it is. Each sync tries the repair again. ({cause})"
         ) from cause
+    saved = marker.read_text().split()[1:]
     marker.unlink()
+    return saved
 
 
 def _repair_interrupted_merge(config: GitConfig) -> None:
     """Retry an undo that failed. The project may have been edited since, and the reset would
     discard those edits, so first save the whole working tree (tracked and new files) as a
-    commit under refs/dreamforge/recovered/. If anything was saved, stop with a message that
-    names it, so the owner knows where those edits went."""
+    commit under refs/dreamforge/recovered/, noted in the marker so a later attempt still
+    reports it. Once the undo succeeds, stop with a message naming every saved ref."""
     marker = config.base / ".git" / RESTORE_MARKER
     if not marker.exists():
         return
     with project_lock(config.project_id):
-        head = marker.read_text().strip()
-        saved = _save_working_tree(config, head)
-        _restore(config, head)
+        head = marker.read_text().split()[0]
+        ref = _save_working_tree(config, head)
+        if ref:
+            with marker.open("a") as file:
+                file.write(ref + "\n")
+        saved = _restore(config, head)
     if saved:
+        refs = ", ".join(saved)
         raise GitSyncError(
             "An interrupted merge was undone. Edits made while it was pending were saved in "
-            f"git as {saved} (see `git show {saved}`); they are no longer in the project."
+            f"git as {refs} (see `git show <ref>`); they are no longer in the project."
         )
 
 
