@@ -415,10 +415,35 @@ def _restore(config: GitConfig, head: str) -> None:
 
 
 def _repair_interrupted_merge(config: GitConfig) -> None:
+    """Retry an undo that failed. The project may have been edited since, and the reset would
+    discard those edits, so first save the whole working tree (tracked and new files) as a
+    commit under refs/dreamforge/recovered/. If anything was saved, stop with a message that
+    names it, so the owner knows where those edits went."""
     marker = config.base / ".git" / RESTORE_MARKER
-    if marker.exists():
-        with project_lock(config.project_id):
-            _restore(config, marker.read_text().strip())
+    if not marker.exists():
+        return
+    with project_lock(config.project_id):
+        head = marker.read_text().strip()
+        saved = _save_working_tree(config, head)
+        _restore(config, head)
+    if saved:
+        raise GitSyncError(
+            "An interrupted merge was undone. Edits made while it was pending were saved in "
+            f"git as {saved} (see `git show {saved}`); they are no longer in the project."
+        )
+
+
+def _save_working_tree(config: GitConfig, head: str) -> str | None:
+    _remove_stale_lock(config)
+    _git(config, "add", "--all")
+    tree = _git(config, "write-tree").stdout.strip()
+    if tree == _git(config, "rev-parse", f"{head}^{{tree}}").stdout.strip():
+        return None
+    message = "Edits saved while repairing an interrupted merge"
+    commit = _git(config, "commit-tree", tree, "-p", head, "-m", message).stdout.strip()
+    ref = f"refs/dreamforge/recovered/{commit[:12]}"
+    _git(config, "update-ref", ref, commit)
+    return ref
 
 
 def _fetch(config: GitConfig) -> bool:

@@ -343,10 +343,19 @@ def test_failed_undo_pauses_until_repaired(admin, env, remote, monkeypatch):
     log = git(base, "log", "--format=%s")
     assert "half merged" not in git(base, "show", "HEAD", "--stat") and "Remote file" not in log
 
+    (base / "notes" / "while-paused.md").write_text("new file\n")
+    tracked = next((base / "characters").iterdir())
+    tracked.write_text(tracked.read_text() + "edited while paused\n")
+
     monkeypatch.setattr(git_sync, "_git", real)
-    assert admin.post(commit_url, json={}).json() == {"committed": False}
-    assert not (base / "extra.txt").exists()
+    res = admin.post(commit_url, json={})
+    assert res.status_code == 409
+    ref = res.json()["detail"].split("saved in git as ")[1].split(" ")[0]
+    assert git(base, "show", f"{ref}:notes/while-paused.md") == "new file\n"
+    assert "edited while paused" in git(base, "show", f"{ref}:characters/{tracked.name}")
+    assert not (base / "extra.txt").exists() and not (base / "notes" / "while-paused.md").exists()
     assert not (base / ".git" / git_sync.RESTORE_MARKER).exists()
+    assert admin.post(commit_url, json={}).json() == {"committed": False}
     assert sync(admin, project_id).status_code == 200
     assert (base / "extra.txt").read_text() == "remote\n"
 
