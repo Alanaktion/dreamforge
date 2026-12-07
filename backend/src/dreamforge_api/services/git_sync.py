@@ -12,6 +12,10 @@ hold the database write lock (refresh_metadata and the status updates open their
 A merge that conflicts is aborted, so the project is left as it was, and the sync reports
 the conflicting files. The owner can then sync again preferring this server's version or
 the remote's (``git merge -X ours|theirs``).
+
+With LFS turned on, images (and future attachments) are stored in Git LFS: a managed block
+in .gitattributes routes them, objects are fetched before the merge and pushed before the
+branch, so neither network step happens under the project lock.
 """
 
 import logging
@@ -48,6 +52,15 @@ _CREDENTIAL_HELPER = (
     '!f() { test "$1" = get || exit 0; '
     'echo "username=${DREAMFORGE_GIT_USERNAME}"; echo "password=${DREAMFORGE_GIT_TOKEN}"; }; f'
 )
+LFS_PATTERNS = ("images/**", ".trash/images/**", "attachments/**")
+_LFS_BEGIN = "# DreamForge: large files in Git LFS (managed by DreamForge)"
+_LFS_END = "# End of DreamForge LFS"
+_LFS_FILTER = {
+    "filter.lfs.clean": "git-lfs clean -- %f",
+    "filter.lfs.smudge": "git-lfs smudge -- %f",
+    "filter.lfs.process": "git-lfs filter-process",
+    "filter.lfs.required": "true",
+}
 _SCP_LIKE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$")
 _BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 
@@ -61,6 +74,10 @@ class GitSyncError(Exception):
 
 
 class GitBusy(GitSyncError):
+    pass
+
+
+class GitTimeout(GitSyncError):
     pass
 
 
@@ -87,10 +104,15 @@ class GitConfig:
     author_email: str
     auto_commit_minutes: int
     auto_sync: bool
+    lfs: bool = False
 
 
 def available() -> bool:
     return get_settings().git_sync and shutil.which("git") is not None
+
+
+def lfs_available() -> bool:
+    return shutil.which("git-lfs") is not None
 
 
 # --- Validation -----------------------------------------------------------------------------
@@ -117,12 +139,12 @@ def validate_remote(url: str) -> str:
     if protocol is None or protocol not in allowed:
         names = " or ".join(sorted(allowed)) or "nothing (git sync is limited by the server)"
         raise ValueError(f"Use a {names} URL for the repository")
-    if protocol in ("http", "https"):
+    if "://" in url:
         parts = urlsplit(url)
-        if not parts.hostname:
+        if protocol != "file" and not parts.hostname:
             raise ValueError("Enter the repository's URL")
-        if parts.password is not None:
-            raise ValueError("Put the password or token in the token field, not in the URL")
+        if parts.password is not None or (protocol in ("http", "https") and "@" in parts.netloc):
+            raise ValueError("Put the username and token in their own fields, not in the URL")
     return url
 
 
@@ -137,6 +159,17 @@ def validate_branch(branch: str) -> str:
         or "/." in branch
     ):
         raise ValueError("Enter a valid branch name, like main")
+    try:
+        valid = subprocess.run(
+            ["git", "check-ref-format", f"refs/heads/{branch}"],
+            capture_output=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as cause:
+        raise ValueError("Cannot check the branch name: git is not working") from cause
+    if valid.returncode != 0:
+        raise ValueError("Enter a valid branch name, like main")
     return branch
 
 
@@ -150,6 +183,7 @@ def _env(config: GitConfig) -> dict[str, str]:
         {
             "LC_ALL": "C",
             "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0",
             "GIT_ALLOW_PROTOCOL": ":".join(sorted(settings.git_protocols)),
             "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
             "GIT_HTTP_LOW_SPEED_TIME": "60",
@@ -196,7 +230,7 @@ def _git(
             stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired as cause:
-        raise GitSyncError(f"git {args[0]} took longer than {timeout} seconds") from cause
+        raise GitTimeout(f"git {args[0]} took longer than {timeout} seconds") from cause
     except FileNotFoundError as cause:
         raise GitSyncError("git is not installed on the server") from cause
     if check and result.returncode != 0:
@@ -226,12 +260,43 @@ def ensure_repo(config: GitConfig) -> None:
         _git(config, "config", "remote.origin.url", config.remote_url)
     else:
         _git(config, "config", "--unset", "remote.origin.url", check=False)
+    _set_up_lfs(config)
     current = _git(config, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     if current.returncode == 0 and current.stdout.strip() != config.branch:
         if _head(config) is None:
             _git(config, "symbolic-ref", "HEAD", f"refs/heads/{config.branch}")
         else:
             _git(config, "branch", "--move", "--force", config.branch)
+
+
+def _set_up_lfs(config: GitConfig) -> None:
+    """Images (and future attachments) go to Git LFS when the owner turns it on. The rules
+    live in a marked block of .gitattributes, so clones of the repository use LFS too; the
+    rest of that file is left alone."""
+    if config.lfs and not lfs_available():
+        raise GitSyncError("Git LFS is not installed on the server")
+    if lfs_available():  # also for a remote that already keeps files in LFS
+        for key, value in _LFS_FILTER.items():
+            _git(config, "config", key, value)
+    path = config.base / ".gitattributes"
+    text = path.read_text() if path.exists() else ""
+    lines = text.splitlines()
+    if _LFS_BEGIN in lines and _LFS_END in lines[lines.index(_LFS_BEGIN) :]:
+        start = lines.index(_LFS_BEGIN)
+        end = lines.index(_LFS_END, start)
+        lines = lines[:start] + lines[end + 1 :]
+    if config.lfs:
+        lines += [_LFS_BEGIN]
+        lines += [f"{pattern} filter=lfs diff=lfs merge=lfs -text" for pattern in LFS_PATTERNS]
+        lines += [_LFS_END]
+    updated = "\n".join(lines) + "\n" if lines else ""
+    if updated == text:
+        return
+    with project_lock(config.project_id):
+        if updated:
+            path.write_text(updated)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def _head(config: GitConfig) -> str | None:
@@ -251,6 +316,23 @@ def _stage_and_commit(config: GitConfig, message: str) -> bool:
     consistent picture of the project. Returns whether there was anything to commit."""
     with project_lock(config.project_id):
         _git(config, "add", "--all")
+        if (
+            _head(config) is not None
+            and (
+                _git(
+                    config,
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                    "HEAD",
+                    "--",
+                    ".gitattributes",
+                    check=False,
+                )
+            ).returncode
+            != 0
+        ):
+            _git(config, "add", "--renormalize", ".")  # store already-tracked files the new way
         staged = _git(config, "diff", "--cached", "--quiet", check=False)
         if staged.returncode == 0 and _head(config) is not None:
             return False
@@ -264,19 +346,15 @@ def _commit(config: GitConfig, message: str) -> bool:
     return _stage_and_commit(config, message)
 
 
-def _merge(config: GitConfig, prefer: Prefer | None) -> bool:
-    """Merge the fetched remote branch. Returns whether the project's files changed."""
+def _merge(config: GitConfig, prefer: Prefer | None) -> tuple[bool, bool]:
+    """Merge the fetched remote branch. Returns whether the project's files changed, and
+    whether it committed edits made since the sync's first commit."""
     remote = _remote_ref(config)
     with project_lock(config.project_id):
-        _git(config, "add", "--all")  # anything written since the commit
-        if _git(config, "diff", "--cached", "--quiet", check=False).returncode != 0:
-            _git(config, "commit", "--quiet", "--no-verify", "-m", SNAPSHOT_MESSAGE)
+        committed = _stage_and_commit(config, SNAPSHOT_MESSAGE)  # writes since the commit
         before = _head(config)
-        if before is None:
-            _git(config, "reset", "--quiet", "--hard", remote)
-            return True
         if _git(config, "merge-base", "--is-ancestor", remote, "HEAD", check=False).returncode == 0:
-            return False
+            return False, committed
         if _git(config, "merge-base", "HEAD", remote, check=False).returncode != 0:
             raise GitSyncError(
                 "The remote branch has a history of its own, unrelated to this project. "
@@ -286,7 +364,11 @@ def _merge(config: GitConfig, prefer: Prefer | None) -> bool:
         args = ["merge", "--no-edit", "--no-verify", "-m", MERGE_MESSAGE]
         if prefer:
             args += ["-X", prefer]
-        result = _git(config, *args, remote, check=False)
+        try:
+            result = _git(config, *args, remote, check=False)
+        except GitTimeout:
+            _restore(config, before)
+            raise
         if result.returncode != 0:
             conflicted = _git(config, "diff", "--name-only", "--diff-filter=U", check=False)
             files = [f for f in conflicted.stdout.splitlines() if f]
@@ -294,7 +376,25 @@ def _merge(config: GitConfig, prefer: Prefer | None) -> bool:
             if files:
                 raise GitConflict(files)
             raise GitSyncError(_describe("merge", result))
-        return _head(config) != before
+        return _head(config) != before, committed
+
+
+def _remove_stale_lock(config: GitConfig) -> None:
+    """A git process killed on timeout (or a server crash) leaves index.lock behind. Every
+    git command that takes that lock runs inside _Running (status and history run with
+    GIT_OPTIONAL_LOCKS=0), so inside _Running a lock that exists is a stale one."""
+    (config.base / ".git" / "index.lock").unlink(missing_ok=True)
+
+
+def _restore(config: GitConfig, head: str | None) -> None:
+    """Undo a merge that was killed part way. Everything was committed just before it, under
+    the same project lock, so resetting to that commit (and removing files the merge added)
+    loses nothing; ignored files are kept."""
+    _remove_stale_lock(config)
+    (config.base / ".git" / "MERGE_HEAD").unlink(missing_ok=True)
+    if head is not None:
+        _git(config, "reset", "--quiet", "--hard", head, check=False)
+        _git(config, "clean", "--quiet", "--force", "-d", check=False)
 
 
 def _fetch(config: GitConfig) -> bool:
@@ -324,7 +424,15 @@ def _fetch(config: GitConfig) -> bool:
         f"+refs/heads/{config.branch}:{_remote_ref(config)}",
         network=True,
     )
+    if _lfs_in_use(config):
+        # Download the large files now, with no lock held, so the merge finds them locally.
+        _git(config, "lfs", "fetch", "origin", _remote_ref(config), network=True)
     return True
+
+
+def _lfs_in_use(config: GitConfig) -> bool:
+    attributes = config.base / ".gitattributes"
+    return lfs_available() and attributes.exists() and "filter=lfs" in attributes.read_text()
 
 
 def _push(config: GitConfig, remote_exists: bool) -> bool:
@@ -334,6 +442,8 @@ def _push(config: GitConfig, remote_exists: bool) -> bool:
             return False
     elif _head(config) is None:
         return False
+    if _lfs_in_use(config):
+        _git(config, "lfs", "push", "origin", "HEAD", network=True)
     result = _git(
         config,
         "push",
@@ -382,6 +492,7 @@ def load_config(project_id: str) -> GitConfig | None:
             author_email=row.author_email,
             auto_commit_minutes=row.auto_commit_minutes,
             auto_sync=row.auto_sync,
+            lfs=row.lfs,
         )
 
 
@@ -414,6 +525,20 @@ class _Running:
             _running.discard(self.project_id)
 
 
+def running(project_id: str) -> "_Running":
+    """Hold while changing a project's git settings, so no sync runs with the old ones."""
+    return _Running(project_id)
+
+
+def _guarded_config(project_id: str) -> GitConfig:
+    config = load_config(project_id)
+    if config is None:
+        raise GitSyncError("Git sync is not set up for this project")
+    if (config.base / ".git").exists():
+        _remove_stale_lock(config)
+    return config
+
+
 def is_running(project_id: str) -> bool:
     with _running_guard:
         return project_id in _running
@@ -421,10 +546,8 @@ def is_running(project_id: str) -> bool:
 
 def commit(project_id: str, message: str | None = None) -> bool:
     """Commit the project as it is now. Returns whether there was anything to commit."""
-    config = load_config(project_id)
-    if config is None:
-        raise GitSyncError("Git sync is not set up for this project")
     with _Running(project_id):
+        config = _guarded_config(project_id)
         try:
             committed = _commit(config, (message or "").strip() or SNAPSHOT_MESSAGE)
         except GitSyncError as error:
@@ -437,16 +560,17 @@ def commit(project_id: str, message: str | None = None) -> bool:
 
 def sync(project_id: str, prefer: Prefer | None = None) -> dict[str, bool]:
     """Commit, pull (fetch and merge) and push, as SilverBullet's "Git: Sync"."""
-    config = load_config(project_id)
-    if config is None:
-        raise GitSyncError("Git sync is not set up for this project")
-    if not config.remote_url:
-        raise GitSyncError("Add a remote repository to sync with")
     with _Running(project_id):
+        config = _guarded_config(project_id)
+        if not config.remote_url:
+            raise GitSyncError("Add a remote repository to sync with")
         try:
             committed = _commit(config, SNAPSHOT_MESSAGE)
+            if committed:
+                _record(project_id, last_commit_at=iso_now())
             remote_exists = _fetch(config)
-            pulled = _merge(config, prefer) if remote_exists else False
+            pulled, merge_committed = _merge(config, prefer) if remote_exists else (False, False)
+            committed = committed or merge_committed
             if pulled:
                 _reindex(project_id)
             pushed = _push(config, remote_exists)
@@ -462,7 +586,7 @@ def sync(project_id: str, prefer: Prefer | None = None) -> dict[str, bool]:
             last_status="ok",
             last_error=None,
             last_sync_at=now,
-            **({"last_commit_at": now} if committed else {}),
+            **({"last_commit_at": now} if merge_committed else {}),
         )
         return {"committed": committed, "pulled": pulled, "pushed": pushed}
 

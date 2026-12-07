@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS project_git (
   token TEXT,
   auto_commit_minutes INTEGER NOT NULL DEFAULT 0,
   auto_sync INTEGER NOT NULL DEFAULT 1,
+  lfs INTEGER NOT NULL DEFAULT 0,
   author_name TEXT NOT NULL DEFAULT 'DreamForge',
   author_email TEXT NOT NULL DEFAULT 'dreamforge@localhost',
   last_commit_at TEXT,

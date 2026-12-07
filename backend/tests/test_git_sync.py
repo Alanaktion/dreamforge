@@ -251,3 +251,114 @@ def test_credentials_stay_out_of_arguments_and_config(tmp_path):
     assert all("tok" not in v for v in values)
     plain = git_sync._env(git_sync.GitConfig(**{**config.__dict__, "token": None}))
     assert "DREAMFORGE_GIT_TOKEN" not in plain
+
+
+def test_review_validation_cases(admin, env, monkeypatch):
+    project_id = create(admin)
+    url = f"/api/projects/{project_id}/git"
+    monkeypatch.setenv("GIT_SYNC_PROTOCOLS", "https,ssh")
+    for bad in (
+        "ssh://git:secret@example.test/repo.git",
+        "https://token@example.test/repo.git",
+    ):
+        assert admin.put(url, json={"remoteUrl": bad}).status_code == 400, bad
+    assert admin.put(url, json={"remoteUrl": "ssh://git@example.test/repo.git"}).status_code == 200
+    res = admin.put(url, json={"branch": "feature.lock/topic"})
+    assert res.status_code == 400
+    assert status(admin, project_id)["branch"] == "main"
+
+
+def test_settings_wait_for_a_running_sync(admin, env, remote):
+    project_id = create(admin)
+    setup(admin, project_id, remote.as_uri())
+    with git_sync.running(project_id):
+        res = admin.put(f"/api/projects/{project_id}/git", json={"remoteUrl": ""})
+        assert res.status_code == 409
+        assert sync(admin, project_id).status_code == 409
+    assert status(admin, project_id)["remoteUrl"] == remote.as_uri()
+
+
+def test_timed_out_merge_is_undone(admin, env, remote, monkeypatch):
+    project_id = create(admin)
+    ana = new_entity(admin, project_id, body="Line\n")
+    setup(admin, project_id, remote.as_uri())
+    sync(admin, project_id)
+    other = clone(env, remote)
+    (other / "extra.txt").write_text("remote\n")
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "Remote file")
+    git(other, "push", "--quiet", "origin", "main")
+    edit_body(admin, project_id, ana["id"], "Local\n")
+
+    base = folder(env, project_id)
+    real = git_sync._git
+
+    def slow_merge(config, *args, **kwargs):
+        if args[:2] == ("merge", "--no-edit"):
+            (base / ".git" / "index.lock").write_text("")
+            (base / "extra.txt").write_text("half merged\n")
+            raise git_sync.GitTimeout("git merge took longer than 120 seconds")
+        return real(config, *args, **kwargs)
+
+    monkeypatch.setattr(git_sync, "_git", slow_merge)
+    res = sync(admin, project_id)
+    assert res.status_code == 409 and "longer than" in res.json()["detail"]
+    assert not (base / ".git" / "index.lock").exists()
+    assert not (base / "extra.txt").exists()
+    assert body_of(admin, project_id, ana["id"]).strip() == "Local"
+    monkeypatch.setattr(git_sync, "_git", real)
+    assert sync(admin, project_id).status_code == 200
+    assert (base / "extra.txt").read_text() == "remote\n"
+
+
+def test_stale_index_lock_is_cleared(admin, env):
+    project_id = create(admin)
+    setup(admin, project_id, "")
+    (folder(env, project_id) / ".git" / "index.lock").write_text("")
+    res = admin.post(f"/api/projects/{project_id}/git/commit", json={})
+    assert res.json() == {"committed": True}
+
+
+def test_sync_counts_commits_made_during_fetch(admin, env, remote, monkeypatch):
+    project_id = create(admin)
+    setup(admin, project_id, remote.as_uri())
+    sync(admin, project_id)
+    real = git_sync._fetch
+
+    def fetch_with_edit(config):
+        (folder(env, project_id) / "notes" / "late.md").write_text("late\n")
+        return real(config)
+
+    monkeypatch.setattr(git_sync, "_fetch", fetch_with_edit)
+    res = sync(admin, project_id)
+    assert res.json() == {"committed": True, "pulled": False, "pushed": True}
+
+
+@pytest.mark.skipif(not git_sync.lfs_available(), reason="git-lfs is not installed")
+def test_images_go_to_lfs(admin, env, remote):
+    from test_images_search import PNG, upload
+
+    project_id = create(admin)
+    assert upload(admin, project_id, "before.png").status_code in (200, 201)
+    setup(admin, project_id, remote.as_uri())
+    sync(admin, project_id)
+    assert status(admin, project_id)["lfsAvailable"] is True
+
+    setup(admin, project_id, remote.as_uri(), lfs=True)
+    assert upload(admin, project_id, "map.png", PNG + b"x").status_code in (200, 201)
+    res = sync(admin, project_id)
+    assert res.status_code == 200, res.text
+    base = folder(env, project_id)
+    attributes = (base / ".gitattributes").read_text()
+    assert "images/** filter=lfs" in attributes
+    assert list((remote / "lfs" / "objects").rglob("*")), "objects were pushed to the remote"
+    tracked = git(base, "lfs", "ls-files", "--name-only").split()
+    assert len(tracked) == 2 and all(name.startswith("images/") for name in tracked)
+
+    other = Path(env) / "lfs-clone"
+    git(env, "clone", "--quiet", remote.as_uri(), str(other))
+    pointer = next((other / "images").iterdir()).read_bytes()
+    assert pointer.startswith(b"version https://git-lfs.github.com/spec/v1")
+
+    setup(admin, project_id, remote.as_uri(), lfs=False)
+    assert not (base / ".gitattributes").exists()

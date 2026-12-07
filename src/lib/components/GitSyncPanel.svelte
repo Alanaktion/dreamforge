@@ -25,6 +25,7 @@
       token: '',
       autoCommitMinutes: s.autoCommitMinutes,
       autoSync: s.autoSync,
+      lfs: s.lfs ?? false,
       authorName: s.authorName,
       authorEmail: s.authorEmail
     };
@@ -62,16 +63,20 @@
   }
 
   async function removeToken() {
+    saving = true;
     settingsError = null;
     try {
       await saveGitSettings(projectId, { ...formFrom(status), token: '' });
       await invalidateAll();
     } catch (cause) {
       settingsError = message(cause);
+    } finally {
+      saving = false;
     }
   }
 
   async function turnOff() {
+    saving = true;
     settingsError = null;
     try {
       await disconnectGit(projectId);
@@ -79,6 +84,8 @@
       form = formFrom({ ...status, remoteUrl: null, autoCommitMinutes: 0 });
     } catch (cause) {
       settingsError = message(cause);
+    } finally {
+      saving = false;
     }
   }
 
@@ -109,10 +116,17 @@
 
   const commitNow = () =>
     run('commit', async () => {
-      let result = await gitCommit(projectId, commitMessage);
-      commitMessage = '';
+      let sent = commitMessage;
+      let result = await gitCommit(projectId, sent);
+      if (commitMessage === sent) commitMessage = '';
       return result.committed ? 'Committed.' : 'No changes to commit.';
     });
+
+  $effect(() => {
+    if (!status.running || working !== null) return;
+    let timer = setInterval(() => invalidateAll(), 3000);
+    return () => clearInterval(timer);
+  });
 
   const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never');
 </script>
@@ -174,15 +188,28 @@
       <input type="checkbox" bind:checked={form.autoSync} />
       Pull and push on each automatic commit
     </label>
+    <label class="flex items-center gap-2 text-sm sm:col-span-2">
+      <input type="checkbox" bind:checked={form.lfs} disabled={!status.lfsAvailable && !form.lfs} />
+      Store images in Git LFS
+      <span class="text-muted-foreground">
+        {status.lfsAvailable
+          ? '(keeps the repository small; the remote must support LFS)'
+          : '(Git LFS is not installed on this server)'}
+      </span>
+    </label>
     <div class="flex flex-wrap items-center gap-3 sm:col-span-2">
       <Button type="submit" disabled={saving}>
         {status.configured ? 'Save git settings' : 'Turn on git sync'}
       </Button>
       {#if status.hasToken}
-        <Button type="button" variant="outline" onclick={removeToken}>Remove saved token</Button>
+        <Button type="button" variant="outline" disabled={saving} onclick={removeToken}
+          >Remove saved token</Button
+        >
       {/if}
       {#if status.configured}
-        <Button type="button" variant="outline" onclick={turnOff}>Turn off git sync</Button>
+        <Button type="button" variant="outline" disabled={saving} onclick={turnOff}
+          >Turn off git sync</Button
+        >
       {/if}
       {#if saved && !settingsError}<span class="text-sm text-muted-foreground">Saved.</span>{/if}
     </div>

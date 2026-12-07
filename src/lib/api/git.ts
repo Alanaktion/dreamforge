@@ -18,6 +18,8 @@ export interface GitStatus {
   hasToken: boolean;
   autoCommitMinutes: number;
   autoSync: boolean;
+  lfs: boolean;
+  lfsAvailable: boolean;
   authorName: string;
   authorEmail: string;
   lastCommitAt: string | null;
@@ -36,6 +38,8 @@ export interface GitSettings {
   token?: string;
   autoCommitMinutes: number;
   autoSync: boolean;
+  /** Store images (and future attachments) in Git LFS. */
+  lfs: boolean;
   authorName: string;
   authorEmail: string;
 }

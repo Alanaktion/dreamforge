@@ -42,9 +42,10 @@ def status(project_id: str, auth: CurrentAuth, db: Db):
     _owner(db, project_id, auth, _OWNER_ONLY)
     if not git_sync.available():
         return {"available": False, "configured": False}
+    lfs_available = git_sync.lfs_available()
     row = db.get(ProjectGit, project_id)
     if row is None:
-        return {"available": True, "configured": False}
+        return {"available": True, "configured": False, "lfs_available": lfs_available}
     config = git_sync.load_config(project_id)
     return {
         "available": True,
@@ -56,6 +57,8 @@ def status(project_id: str, auth: CurrentAuth, db: Db):
         "has_token": bool(row.token),
         "auto_commit_minutes": row.auto_commit_minutes,
         "auto_sync": row.auto_sync,
+        "lfs": row.lfs,
+        "lfs_available": lfs_available,
         "author_name": row.author_name,
         "author_email": row.author_email,
         "last_commit_at": row.last_commit_at,
@@ -75,28 +78,35 @@ def configure(project_id: str, body: GitSettings, auth: CurrentAuth, db: Db):
         branch = git_sync.validate_branch(body.branch or "main")
     except ValueError as cause:
         raise HTTPException(400, str(cause)) from cause
-    now = iso_now()
-    row = db.get(ProjectGit, project_id) or ProjectGit(
-        project_id=project_id, created_at=now, updated_at=now
-    )
-    row.remote_url = remote
-    row.branch = branch
-    row.username = body.username.strip() or None
-    if body.token is not None:
-        row.token = body.token.strip() or None
-    row.auto_commit_minutes = body.auto_commit_minutes
-    row.auto_sync = body.auto_sync
-    row.author_name = _identity(body.author_name, "DreamForge")
-    row.author_email = _identity(body.author_email, "dreamforge@localhost")
-    row.updated_at = now
-    db.add(row)
-    db.commit()
-    config = git_sync.load_config(project_id)
-    if config is not None:
-        try:
-            git_sync.ensure_repo(config)
-        except git_sync.GitSyncError as cause:
-            raise HTTPException(500, str(cause)) from cause
+    if body.lfs and not git_sync.lfs_available():
+        raise HTTPException(400, "Git LFS is not installed on this server")
+    try:
+        with git_sync.running(project_id):
+            now = iso_now()
+            row = db.get(ProjectGit, project_id) or ProjectGit(
+                project_id=project_id, created_at=now, updated_at=now
+            )
+            row.remote_url = remote
+            row.branch = branch
+            row.username = body.username.strip() or None
+            if body.token is not None:
+                row.token = body.token.strip() or None
+            row.auto_commit_minutes = body.auto_commit_minutes
+            row.auto_sync = body.auto_sync
+            row.lfs = body.lfs
+            row.author_name = _identity(body.author_name, "DreamForge")
+            row.author_email = _identity(body.author_email, "dreamforge@localhost")
+            row.updated_at = now
+            db.add(row)
+            db.commit()
+            config = git_sync.load_config(project_id)
+            if config is not None:
+                try:
+                    git_sync.ensure_repo(config)
+                except git_sync.GitSyncError as cause:
+                    raise HTTPException(500, str(cause)) from cause
+    except git_sync.GitBusy as cause:
+        raise HTTPException(409, str(cause)) from cause
     return {}
 
 

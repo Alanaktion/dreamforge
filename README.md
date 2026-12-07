@@ -159,6 +159,9 @@ Without a remote it keeps local history only.
   with read and write access to the repository's contents.
 - SSH remotes use the server's SSH setup. In Docker, mount a key and set `GIT_SSH_COMMAND`,
   for example `ssh -i /data/ssh/id_ed25519 -o UserKnownHostsFile=/data/ssh/known_hosts`.
+- **Store images in Git LFS** (optional, needs `git-lfs` on the server, which the Docker
+  image includes) keeps `images/` (and future `attachments/`) out of the git history
+  through a managed block in `.gitattributes`. The remote must support LFS.
 - Connect a project to an empty repository, or to one it synced with before. A remote
   with unrelated history is refused.
 - If the remote's changes conflict with the project's, the merge is undone and nothing

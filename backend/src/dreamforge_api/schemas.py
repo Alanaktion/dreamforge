@@ -914,6 +914,7 @@ class GitSettings(Model):
     token: Annotated[str, StringConstraints(max_length=1000)] | None = None
     auto_commit_minutes: Annotated[int, Field(ge=0, le=10080)] = 0
     auto_sync: bool = True
+    lfs: bool = False
     author_name: Annotated[str, StringConstraints(max_length=200)] = "DreamForge"
     author_email: Annotated[str, StringConstraints(max_length=200)] = "dreamforge@localhost"
 
@@ -935,6 +936,8 @@ class GitStatus(Model):
     has_token: bool = False
     auto_commit_minutes: int = 0
     auto_sync: bool = True
+    lfs: bool = False
+    lfs_available: bool = False
     author_name: str = "DreamForge"
     author_email: str = "dreamforge@localhost"
     last_commit_at: str | None = None

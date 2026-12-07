@@ -166,6 +166,7 @@ class ProjectGit(SQLModel, table=True):
     token: str | None = None
     auto_commit_minutes: int = 0
     auto_sync: bool = True
+    lfs: bool = False
     author_name: str = "DreamForge"
     author_email: str = "dreamforge@localhost"
     last_commit_at: str | None = None
