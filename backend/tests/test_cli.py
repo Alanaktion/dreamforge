@@ -8,9 +8,9 @@ from dreamforge_api.services.accounts import find_user
 
 def test_migrate_reports_version(capsys):
     assert main(["migrate"]) == 0
-    assert "from schema v0 to v3" in capsys.readouterr().out
+    assert "from schema v0 to v4" in capsys.readouterr().out
     assert main(["migrate"]) == 0
-    assert "up to date (schema v3)" in capsys.readouterr().out
+    assert "up to date (schema v4)" in capsys.readouterr().out
 
 
 def test_user_add_and_reset(capsys):

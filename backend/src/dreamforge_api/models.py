@@ -153,3 +153,24 @@ class ProjectInvite(SQLModel, table=True):
     created_at: str
     expires_at: str
     revoked: bool = False
+
+
+class ProjectGit(SQLModel, table=True):
+    """Git sync settings for a project. The token stays here, never in the project folder."""
+
+    __tablename__ = "project_git"
+    project_id: str = Field(primary_key=True, foreign_key="projects.id")
+    remote_url: str | None = None
+    branch: str = "main"
+    username: str | None = None
+    token: str | None = None
+    auto_commit_minutes: int = 0
+    auto_sync: bool = True
+    author_name: str = "DreamForge"
+    author_email: str = "dreamforge@localhost"
+    last_commit_at: str | None = None
+    last_sync_at: str | None = None
+    last_status: str | None = None
+    last_error: str | None = None
+    created_at: str
+    updated_at: str

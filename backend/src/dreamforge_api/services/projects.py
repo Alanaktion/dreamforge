@@ -17,6 +17,7 @@ from ..models import (
     Entity,
     ImageEntityLink,
     Project,
+    ProjectGit,
     ProjectImage,
     ProjectInvite,
     ProjectMember,
@@ -170,6 +171,7 @@ def delete_project(db: Session, project: Project) -> None:
         ProjectMember,
         ProjectPin,
         ProjectInvite,
+        ProjectGit,
         TrashItem,
         Entity,
     ):

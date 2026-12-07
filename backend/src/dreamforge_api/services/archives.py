@@ -66,7 +66,7 @@ def _archived_files(base: Path) -> Iterator[tuple[Path, str]]:
             yield path, (rel / name).as_posix()
 
 
-def _refresh_metadata(project_id: str) -> Path:
+def refresh_metadata(project_id: str) -> Path:
     """Bring metadata.json up to date with the rows, so the archive carries them. Uses a
     session of its own: callers must not hold the database write lock. Returns the folder."""
     with Session(get_engine(write=True)) as db:
@@ -122,7 +122,7 @@ def remove_stale_snapshots() -> None:
 
 def write_archive(project_id: str, target: IO[bytes]) -> None:
     """The project folder as a ZIP, written to ``target``."""
-    base = _refresh_metadata(project_id)
+    base = refresh_metadata(project_id)
     with project_lock(project_id):
         snapshot = _snapshot(base)
     try:

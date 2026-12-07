@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { api, apiForm, ApiError, type FormResult } from '$lib/api';
   import { backupUrl, backUpNow, setBackupsEnabled } from '$lib/api/transfer';
+  import GitSyncPanel from '$lib/components/GitSyncPanel.svelte';
   import { ENTITY_LABELS } from '$lib/entityFields';
   import {
     ArrowLeft,
@@ -683,6 +684,12 @@
         {:else}<li class="text-muted-foreground">No backups yet.</li>{/each}
       </ul>
     </div>
+
+    {#if page.data?.git?.available}
+      {#key page.params.id}
+        <GitSyncPanel projectId={page.params.id ?? ''} status={page.data.git} />
+      {/key}
+    {/if}
 
     <div class="rounded-lg border border-destructive/50 bg-card p-4">
       <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold text-destructive">

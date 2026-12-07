@@ -25,6 +25,11 @@ services:
       - BACKUP_DIR=/data/backups
       - BACKUP_INTERVAL=${BACKUP_INTERVAL:-86400}
       - BACKUP_RETENTION=${BACKUP_RETENTION:-10}
+      # Git sync of projects: false turns it off; the protocols a remote may use; seconds a
+      # fetch or push may take.
+      - GIT_SYNC=${GIT_SYNC:-true}
+      - GIT_SYNC_PROTOCOLS=${GIT_SYNC_PROTOCOLS:-https,ssh}
+      - GIT_SYNC_TIMEOUT=${GIT_SYNC_TIMEOUT:-300}
     volumes:
       - dreamforge-data:/data
 

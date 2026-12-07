@@ -574,6 +574,17 @@ test('starters, the sample world, CSV import and export, and backups', async ({
   const zip = await page.request.get((await backup.getAttribute('href')) ?? '');
   expect(zip.headers()['content-type']).toContain('application/zip');
 
+  // Git sync without a remote keeps local history: turn it on, commit, see the commit.
+  await page.getByRole('button', { name: 'Turn on git sync' }).click();
+  await expect(page.getByRole('button', { name: 'Sync now' })).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Commit message' }).fill('First draft');
+  await page.getByRole('button', { name: 'Commit now' }).click();
+  await expect(page.getByText('Committed.')).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'First draft' })).toBeVisible();
+  await page.getByLabel('Remote repository URL').fill('ext::sh');
+  await page.getByRole('button', { name: 'Save git settings' }).click();
+  await expect(page.getByRole('alert')).toContainText('Use a https or ssh URL');
+
   // The sample world opens straight into a populated project.
   await page.goto('/projects');
   await page.getByRole('button', { name: 'New Project', exact: true }).first().click();

@@ -22,6 +22,9 @@ class Settings:
     backup_dir: Path
     backup_interval: int
     backup_retention: int
+    git_sync: bool
+    git_protocols: frozenset[str]
+    git_timeout: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -50,6 +53,15 @@ class Settings:
             backup_dir=Path(os.environ.get("BACKUP_DIR") or data_dir.parent / "backups").resolve(),
             backup_interval=max(60, _int(os.environ.get("BACKUP_INTERVAL"), 86400)),
             backup_retention=max(1, _int(os.environ.get("BACKUP_RETENTION"), 10)),
+            # Git sync: GIT_SYNC=false turns it off. GIT_SYNC_PROTOCOLS limits the remotes a
+            # project owner may point at (git's own GIT_ALLOW_PROTOCOL list).
+            git_sync=os.environ.get("GIT_SYNC") != "false",
+            git_protocols=frozenset(
+                p.strip().lower()
+                for p in (os.environ.get("GIT_SYNC_PROTOCOLS") or "https,ssh").split(",")
+                if p.strip()
+            ),
+            git_timeout=_int(os.environ.get("GIT_SYNC_TIMEOUT"), 300),
         )
 
 

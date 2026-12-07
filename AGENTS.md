@@ -34,7 +34,7 @@ src/
   routes/            — Pages; each loads its data in +page.ts through $lib/api
 backend/
   src/dreamforge_api/
-    main.py          — App factory, middleware, background tasks (trash purge, backups)
+    main.py          — App factory, middleware, background tasks (trash purge, backups, git sync)
     migrate.py       — Hand-written schema migrations (the schema's owner)
     models.py        — SQLModel tables mirroring that schema
     schemas.py       — Request/response models (camelCase on the wire)

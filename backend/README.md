@@ -33,6 +33,9 @@ SvelteKit frontend (`npm run dev`).
 - `services/archives.py`: the project ZIP (export, backups) and restoring a ZIP as a new project,
   with limits on names, links, entry count and unpacked size. `main.py` checks every minute for
   projects whose newest backup is older than `BACKUP_INTERVAL`.
+- `services/git_sync.py`: git sync of a project folder (commit, fetch, merge, push), modeled
+  on SilverBullet's git plugin. Network steps hold no lock; staging and merging hold the
+  project lock briefly. `main.py` runs automatic commits and syncs every minute.
 - `services/csv_io.py`: CSV export of one entity type, and the import of rows the browser has
   already mapped to fields. `services/starter.py`: the Novel, Series and Campaign starters and
   the sample world.

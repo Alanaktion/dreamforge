@@ -906,4 +906,61 @@ class BackupCreated(Model):
     name: str
 
 
+class GitSettings(Model):
+    remote_url: Annotated[str, StringConstraints(max_length=2000)] = ""
+    branch: Annotated[str, StringConstraints(max_length=200)] = "main"
+    username: Text = ""
+    # None keeps the stored token; an empty string removes it.
+    token: Annotated[str, StringConstraints(max_length=1000)] | None = None
+    auto_commit_minutes: Annotated[int, Field(ge=0, le=10080)] = 0
+    auto_sync: bool = True
+    author_name: Annotated[str, StringConstraints(max_length=200)] = "DreamForge"
+    author_email: Annotated[str, StringConstraints(max_length=200)] = "dreamforge@localhost"
+
+
+class GitCommitOut(Model):
+    hash: str
+    author: str
+    date: str
+    message: str
+
+
+class GitStatus(Model):
+    available: bool
+    configured: bool
+    running: bool = False
+    remote_url: str | None = None
+    branch: str = "main"
+    username: str | None = None
+    has_token: bool = False
+    auto_commit_minutes: int = 0
+    auto_sync: bool = True
+    author_name: str = "DreamForge"
+    author_email: str = "dreamforge@localhost"
+    last_commit_at: str | None = None
+    last_sync_at: str | None = None
+    last_status: str | None = None
+    last_error: str | None = None
+    pending_changes: int = 0
+    history: list[GitCommitOut] = []
+
+
+class GitCommitRequest(Model):
+    message: Text = ""
+
+
+class GitCommitResult(Model):
+    committed: bool
+
+
+class GitSyncRequest(Model):
+    prefer: Literal["ours", "theirs"] | None = None
+
+
+class GitSyncResult(Model):
+    committed: bool
+    pulled: bool
+    pushed: bool
+
+
 EntityDetail.model_rebuild()
