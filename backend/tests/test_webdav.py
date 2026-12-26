@@ -652,3 +652,79 @@ def test_property_quirks_of_system_clients(dav):
 def test_git_and_backups_ignore_scratch(base, project):
     assert Path(os.path.commonpath([base, scratch_dir(project)])) == base.parent
     assert re.match(r"\.", scratch_dir(project).parent.name)
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("research", "research"),
+        ("research", "research/sub/deeper"),
+        ("research/sub", "research"),
+        ("research/a.txt", "research/a.txt"),
+        ("research/sub/b.txt", "research"),
+        ("characters/Ana.md", "characters/Ana.md"),
+    ],
+)
+def test_nothing_replaces_itself_or_its_parent(project, base, dav, method, source, target):
+    dav("MKCOL", "research")
+    dav("MKCOL", "research/sub")
+    dav("PUT", "research/a.txt", b"a")
+    dav("PUT", "research/sub/b.txt", b"b")
+    dav("PUT", "characters/Ana.md", b"Hello")
+    before = {p: p.read_bytes() for p in base.rglob("*.*") if p.is_file()}
+    # The project's id opens the same folder as its name.
+    for root in (dav.root, f"/dav/{project}/"):
+        res = dav.client.request(
+            method,
+            dav.root + source,
+            headers={"Destination": f"http://testserver{root}{target}", "Overwrite": "T"},
+            auth=dav.auth,
+        )
+        assert res.status_code in (403, 409), res.text
+        assert {p: p.read_bytes() for p in base.rglob("*.*") if p.is_file()} == before
+
+
+def test_a_file_does_not_replace_a_folder_with_files(base, dav):
+    dav("PUT", "images/map.png", PNG)
+    dav("PUT", "plain.txt", b"plain")
+    dav("MKCOL", "images/x.png")
+    dav("PUT", "images/x.png/a.txt", b"a")
+    for method in ("COPY", "MOVE"):
+        for source in ("images/map.png", "plain.txt"):
+            res = dav(method, source, Destination="images/x.png", Overwrite="T")
+            assert res.status_code in (403, 409)
+            assert (base / "images/x.png/a.txt").read_bytes() == b"a"
+            assert (base / source).is_file()
+    # A refused rename leaves an empty folder too.
+    dav("MKCOL", "images/empty.png")
+    assert dav("MOVE", "images/map.png", Destination="images/empty.png").status_code == 403
+    assert (base / "images/empty.png").is_dir()
+
+
+def test_folders_do_not_move_in_or_out_of_temporary_storage(base, dav, project):
+    dav("MKCOL", ".staging")
+    dav("PUT", ".staging/draft.md~", b"draft")
+    assert dav("MOVE", ".staging", Destination="research").status_code == 403
+    assert not (base / "research").exists()
+    assert dav("GET", ".staging/draft.md~").content == b"draft"
+    dav("MKCOL", "research")
+    dav("PUT", "research/a.txt", b"a")
+    # Temporary files are purged after a day, so a rename must not put real ones there.
+    assert dav("MOVE", "research", Destination=".research").status_code == 403
+    assert (base / "research/a.txt").read_bytes() == b"a"
+
+
+def test_locked_targets_are_not_replaced(base, dav):
+    dav("PUT", "a.txt", b"a")
+    dav("PUT", "b.txt", b"b")
+    dav("MKCOL", "one")
+    dav("MKCOL", "two")
+    dav("PUT", "two/c.txt", b"c")
+    for path in ("b.txt", "two/c.txt"):
+        assert dav("LOCK", path, LOCK_BODY, Depth="0").status_code == 200
+    for method in ("COPY", "MOVE"):
+        assert dav(method, "a.txt", Destination="b.txt", Overwrite="T").status_code == 423
+        assert dav(method, "one", Destination="two", Overwrite="T").status_code in (207, 423)
+        assert (base / "b.txt").read_bytes() == b"b"
+        assert (base / "two/c.txt").read_bytes() == b"c"

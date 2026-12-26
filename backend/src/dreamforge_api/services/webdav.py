@@ -629,15 +629,28 @@ def _delete_folder(place: Place) -> None:
     shutil.rmtree(scratch_dir(place.project.id).joinpath(*place.parts), ignore_errors=True)
 
 
+def _check_apart(source: Place, target: Place) -> None:
+    """Refuse a target that is the source, or is inside or around it: replacing the target
+    would delete the source. The paths in the request do not show this, because a project
+    opens by its name and by its id."""
+    if source.project.id == target.project.id and all(
+        a == b for a, b in zip(source.parts, target.parts, strict=False)
+    ):
+        raise Refused(403, "A file or folder cannot replace itself or a folder it is in")
+
+
 def move(source: Place, target: Place) -> None:
+    _check_apart(source, target)
     if source.path.is_dir():
         _move_folder(source, target)
         return
     _check_removable_file(source)
     check_writable(target)
-    _clear_folder(target)
     kinds = file_kind(source.parts), file_kind(target.parts)
     same_project = source.project.id == target.project.id
+    if same_project and kinds == ("image", "image") and source.path.stat().st_size:
+        raise Refused(403, "Images are linked by file name, so they cannot be renamed here")
+    _clear_empty_folder(target)
     if kinds == ("scratch", "scratch"):
         target.path.parent.mkdir(parents=True, exist_ok=True)
         os.replace(source.path, target.path)
@@ -648,8 +661,6 @@ def move(source: Place, target: Place) -> None:
         _move_entity(source, target)
     elif same_project and kinds == ("scene", "scene"):
         _move_scene(source, target)
-    elif same_project and kinds == ("image", "image") and source.path.stat().st_size:
-        raise Refused(403, "Images are linked by file name, so they cannot be renamed here")
     else:
         store(target, source.path.read_bytes())
         _delete_file(source)
@@ -693,11 +704,14 @@ def _move_scene(source: Place, target: Place) -> None:
             write_file_atomic(new, serialize_markdown(changed, content[1]))
 
 
-def _clear_folder(target: Place) -> None:
-    """Overwriting a folder replaces it, which only plain folders allow."""
+def _clear_empty_folder(target: Place) -> None:
+    """Make way for a file. A folder with anything in it stays: its files would be deleted for
+    good, and the file could still be refused after that."""
     if target.path.is_dir():
         if folder_kind(target.parts) not in ("scratch", "other"):
             raise Refused(403, _FIXED)
+        if any(target.path.iterdir()):
+            raise Refused(409, "A folder with files in it has this name")
         _delete_folder(target)
 
 
@@ -711,6 +725,9 @@ def _move_folder(source: Place, target: Place) -> None:
     if not source.project.can_write or folder_kind(source.parts) not in ("scratch", "other"):
         raise Refused(403, _FIXED)
     _check_plain_target(target)
+    if is_scratch(source.parts) != is_scratch(target.parts):
+        # Temporary files are kept elsewhere and purged, so neither may take in the other.
+        raise Refused(403, "A folder cannot change between a temporary and a normal name")
     _replace_with_folder(target)
     target.path.parent.mkdir(parents=True, exist_ok=True)
     with _writing(source.project):
@@ -720,14 +737,15 @@ def _move_folder(source: Place, target: Place) -> None:
 def _replace_with_folder(target: Place) -> None:
     if target.path.is_file():
         _delete_file(target)
-    else:
-        _clear_folder(target)
+    elif target.path.is_dir():
+        _delete_folder(target)
 
 
 def copy(source: Place, target: Place, *, recursive: bool = True) -> None:
+    _check_apart(source, target)
     if source.path.is_file():
         check_writable(target)
-        _clear_folder(target)
+        _clear_empty_folder(target)
         store(target, source.path.read_bytes())
         return
     _check_plain_target(target)

@@ -17,7 +17,8 @@ export default defineConfig({
   },
   preview: {
     proxy: {
-      '/api': { target: apiTarget, xfwd: true }
+      '/api': { target: apiTarget, xfwd: true },
+      '/dav': { target: apiTarget, xfwd: true }
     }
   },
   test: {

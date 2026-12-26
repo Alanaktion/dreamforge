@@ -8,18 +8,24 @@
   let { projectId, status }: { projectId: string; status: WebdavStatus } = $props();
 
   let error = $state<string | null>(null);
+  let saving = $state(false);
   let address = $derived(`${page.url.origin}/dav/${encodeURIComponent(status.folder)}/`);
 
   async function toggle(input: HTMLInputElement) {
     const enabled = input.checked;
     error = null;
+    saving = true;
     try {
       await setWebdavEnabled(projectId, enabled);
     } catch (cause) {
       input.checked = !enabled;
       error = cause instanceof ApiError ? cause.message : 'Could not reach the server.';
     }
-    await invalidateAll();
+    try {
+      await invalidateAll();
+    } finally {
+      saving = false;
+    }
   }
 </script>
 
@@ -36,6 +42,7 @@
     <input
       type="checkbox"
       checked={status.enabled}
+      disabled={saving}
       onchange={(e) => toggle(e.currentTarget as HTMLInputElement)}
     />
     Allow access over WebDAV
