@@ -25,6 +25,7 @@ class Settings:
     git_sync: bool
     git_protocols: frozenset[str]
     git_timeout: int
+    webdav: bool
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -62,6 +63,8 @@ class Settings:
                 if p.strip()
             ),
             git_timeout=_int(os.environ.get("GIT_SYNC_TIMEOUT"), 300),
+            # WebDAV access to project files at /dav/: WEBDAV=false turns it off everywhere.
+            webdav=os.environ.get("WEBDAV") != "false",
         )
 
 

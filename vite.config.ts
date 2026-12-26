@@ -11,6 +11,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': { target: apiTarget, xfwd: true },
+      '/dav': { target: apiTarget, xfwd: true },
       '/healthz': { target: apiTarget }
     }
   },

@@ -29,6 +29,11 @@ def project_path(project: Project) -> Path:
     return Path(resolve_project_path(project.id, project.data_path))
 
 
+def scratch_dir(project_id: str) -> Path:
+    """Where WebDAV keeps clients' temporary files for a project (see webdav.py)."""
+    return get_settings().data_dir / ".webdav" / project_id
+
+
 def get_project_access(
     db: Session, project_id: str, user_id: str
 ) -> tuple[Project, ProjectRole] | None:

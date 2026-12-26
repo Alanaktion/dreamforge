@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import { goto, invalidateAll } from '$app/navigation';
   import { apiForm } from '$lib/api';
+  import AppPasswords from '$lib/components/AppPasswords.svelte';
   import { Button } from '$lib/components/ui/button';
 
   let saved = $state(false);
@@ -73,6 +74,13 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if saved}<p role="status">Account saved.</p>
     <a href="/projects">Continue to projects</a>{/if}
+
+  {#if page.data.appPasswords?.available}
+    <AppPasswords
+      passwords={page.data.appPasswords.passwords}
+      username={page.data.user?.username ?? ''}
+    />
+  {/if}
 
   <section class="mt-8 space-y-3 rounded-lg border border-destructive/50 p-4">
     <h2 class="text-lg font-semibold text-destructive">Delete account</h2>

@@ -30,6 +30,8 @@ services:
       - GIT_SYNC=${GIT_SYNC:-true}
       - GIT_SYNC_PROTOCOLS=${GIT_SYNC_PROTOCOLS:-https,ssh}
       - GIT_SYNC_TIMEOUT=${GIT_SYNC_TIMEOUT:-300}
+      # WebDAV access to project files at /dav/ (each project also has its own switch).
+      - WEBDAV=${WEBDAV:-true}
     volumes:
       - dreamforge-data:/data
 

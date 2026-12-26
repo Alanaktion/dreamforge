@@ -27,6 +27,18 @@ class Session(SQLModel, table=True):
     expires_at: int
 
 
+class AppPassword(SQLModel, table=True):
+    """A password for programs that cannot sign in with a session (WebDAV clients)."""
+
+    __tablename__ = "app_passwords"
+    id: str = Field(primary_key=True)
+    user_id: str = Field(foreign_key="users.id")
+    name: str
+    token_hash: str
+    created_at: str
+    last_used_at: str | None = None
+
+
 class Project(SQLModel, table=True):
     __tablename__ = "projects"
     id: str = Field(primary_key=True)
@@ -35,6 +47,7 @@ class Project(SQLModel, table=True):
     description: str | None = None
     data_path: str
     pinned: bool = False  # legacy; per-user pins live in project_pins
+    webdav: bool = False  # members can open the project's files at /dav/
     created_at: str
     modified_at: str
 

@@ -38,6 +38,7 @@ backend/
     migrate.py       — Hand-written schema migrations (the schema's owner)
     models.py        — SQLModel tables mirroring that schema
     schemas.py       — Request/response models (camelCase on the wire)
+    dav.py           — WebDAV server at /dav/ (WsgiDAV); services/webdav.py holds the file rules
     routers/         — One module per API area
     services/        — Logic shared by routers (entities, stories, archives, ...)
     cli.py           — `dreamforge migrate | user add | user reset-password`

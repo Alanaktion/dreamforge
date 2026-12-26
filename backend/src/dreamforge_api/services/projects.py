@@ -26,7 +26,7 @@ from ..models import (
 )
 from ..storage import read_json, write_file_atomic, write_json
 from ..utils import generate_id, iso_now
-from .members import ProjectRole, project_path
+from .members import ProjectRole, project_path, scratch_dir
 from .primary_images import primary_image_urls
 
 PROJECT_DIRS = (
@@ -182,6 +182,7 @@ def delete_project(db: Session, project: Project) -> None:
     # Only remove a folder directly inside DATA_DIR, never something like "/" from a bad row.
     if path.exists() and path.resolve().parent == data_dir:
         shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(scratch_dir(project.id), ignore_errors=True)
 
 
 def sidebar(db: Session, project: Project, user_id: str) -> dict:

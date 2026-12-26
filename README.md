@@ -44,6 +44,7 @@ Set via environment variables:
 | `ORIGIN`                    | unset                    | Public URL(s), comma-separated; API writes from other origins are refused |
 | `FRONTEND_DIR`              | `./build`                | The built SPA that FastAPI serves                                         |
 | `BODY_SIZE_LIMIT`           | `20971520` (20 MB)       | Largest accepted request body in bytes                                    |
+| `WEBDAV`                    | `true`                   | Serve project files over WebDAV at `/dav/`                                |
 | `FORWARDED_ALLOW_IPS`       | `127.0.0.1`              | Reverse proxies to trust for X-Forwarded-* headers                        |
 
 ## Development
@@ -170,6 +171,36 @@ Without a remote it keeps local history only.
 - `GIT_SYNC=false` turns the feature off. `GIT_SYNC_PROTOCOLS` (default `https,ssh`) lists
   the protocols remotes may use; `GIT_SYNC_TIMEOUT` (default 300) limits each fetch or push
   in seconds.
+
+## WebDAV
+
+Project files can be opened in a file manager, or in any editor that speaks WebDAV.
+
+1. The project's owner turns on **WebDAV** in project settings.
+2. Each member creates an **app password** on the Account page. Account passwords don't work.
+3. Connect to `https://<your server>/dav/` and sign in with your username or email and the app
+   password. Each project is a folder. Editors can write; commenters can only read.
+
+Windows needs HTTPS: its built-in client refuses to send passwords over plain HTTP.
+
+The folders are the project's real files, the same ones git sync uses, with a few differences:
+
+- A new Markdown file in an entity folder (such as `characters/`) becomes an entity, and one in a
+  chapter's `scenes/` folder becomes a scene. DreamForge adds the frontmatter it needs. If an
+  editor saves only a body, the existing frontmatter is kept.
+- Deleted entities, scenes, chapters, stories and images go to the project's trash. Other files
+  are deleted for good, and so is a Markdown file whose frontmatter DreamForge cannot read.
+- `.git` and `.trash` are hidden. DreamForge's own JSON files are read-only, and stories and
+  chapters are created in the app. Scene files and images can't be renamed, because other
+  content refers to them by file name.
+- Temporary files (`.DS_Store`, `._name`, `name~`, editors' swap files) are kept outside the
+  project for a day, so they never reach git or backups. This also covers other names that
+  start with a dot.
+- `BODY_SIZE_LIMIT` limits each upload.
+
+The app refuses to save over a file that changed since it was opened, but many WebDAV programs
+don't check: avoid editing the same page in both at once. Locks taken by WebDAV programs apply
+between WebDAV users only, and are lost when the server restarts.
 
 ## Deploying behind a reverse proxy
 
