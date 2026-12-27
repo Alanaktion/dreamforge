@@ -65,6 +65,27 @@ class AccountUpdate(Model):
     logout_others: bool = False
 
 
+class AppPasswordOut(Model):
+    id: str
+    name: str
+    created_at: str
+    last_used_at: str | None = None
+
+
+class AppPasswordList(Model):
+    available: bool
+    passwords: list[AppPasswordOut]
+
+
+class AppPasswordCreate(Model):
+    name: Annotated[str, StringConstraints(max_length=100)] = ""
+    current_password: Password = ""
+
+
+class AppPasswordCreated(AppPasswordOut):
+    password: str
+
+
 class AccountDelete(Model):
     password: Password = ""
     confirm: Text = ""
@@ -917,6 +938,16 @@ class GitSettings(Model):
     lfs: bool = False
     author_name: Annotated[str, StringConstraints(max_length=200)] = "DreamForge"
     author_email: Annotated[str, StringConstraints(max_length=200)] = "dreamforge@localhost"
+
+
+class WebdavSettings(Model):
+    enabled: bool
+
+
+class WebdavStatus(Model):
+    available: bool
+    enabled: bool
+    folder: str
 
 
 class GitCommitOut(Model):

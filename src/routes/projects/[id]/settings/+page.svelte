@@ -4,6 +4,7 @@
   import { api, apiForm, ApiError, type FormResult } from '$lib/api';
   import { backupUrl, backUpNow, setBackupsEnabled } from '$lib/api/transfer';
   import GitSyncPanel from '$lib/components/GitSyncPanel.svelte';
+  import WebdavPanel from '$lib/components/WebdavPanel.svelte';
   import { ENTITY_LABELS } from '$lib/entityFields';
   import {
     ArrowLeft,
@@ -688,6 +689,12 @@
     {#if page.data?.git?.available}
       {#key page.params.id}
         <GitSyncPanel projectId={page.params.id ?? ''} status={page.data.git} />
+      {/key}
+    {/if}
+
+    {#if page.data?.webdav?.available}
+      {#key page.params.id}
+        <WebdavPanel projectId={page.params.id ?? ''} status={page.data.webdav} />
       {/key}
     {/if}
 

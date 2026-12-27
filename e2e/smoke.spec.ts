@@ -585,6 +585,27 @@ test('starters, the sample world, CSV import and export, and backups', async ({
   await page.getByRole('button', { name: 'Save git settings' }).click();
   await expect(page.getByRole('alert')).toContainText('Use a https or ssh URL');
 
+  // WebDAV: turn it on, make an app password, open the project with it, revoke it.
+  await page.getByRole('checkbox', { name: 'Allow access over WebDAV' }).check();
+  const davAddress = await page.getByLabel('WebDAV address').inputValue();
+  await page.getByRole('link', { name: 'Account page' }).click();
+  await page.getByLabel('App password name').fill(`Laptop ${testInfo.project.name}`);
+  await page.getByLabel('Confirm with your account password').fill('wrong password');
+  await page.getByRole('button', { name: 'Create app password' }).click();
+  await expect(page.getByRole('alert')).toContainText('Current password is incorrect');
+  await page.getByLabel('Confirm with your account password').fill(password);
+  await page.getByRole('button', { name: 'Create app password' }).click();
+  const davPassword = await page.getByLabel('New app password').inputValue();
+  const credentials = Buffer.from(`smoke@example.test:${davPassword}`).toString('base64');
+  const openOverDav = () =>
+    page.request.get(`${davAddress}project.json`, {
+      headers: { authorization: `Basic ${credentials}` }
+    });
+  expect((await openOverDav()).status()).toBe(200);
+  await page.getByRole('button', { name: `Revoke Laptop ${testInfo.project.name}` }).click();
+  await expect(page.getByText(`Laptop ${testInfo.project.name}`, { exact: true })).toBeHidden();
+  expect((await openOverDav()).status()).toBe(401);
+
   // The sample world opens straight into a populated project.
   await page.goto('/projects');
   await page.getByRole('button', { name: 'New Project', exact: true }).first().click();

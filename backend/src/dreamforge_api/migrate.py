@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 from .db import raw_connect
 
-LATEST_VERSION = 4
+LATEST_VERSION = 5
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -196,6 +196,19 @@ CREATE TABLE IF NOT EXISTS project_git (
 PRAGMA user_version = 4;
 """
 
+V5 = """
+CREATE TABLE IF NOT EXISTS app_passwords (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS app_passwords_user ON app_passwords(user_id);
+PRAGMA user_version = 5;
+"""
+
 
 def _run(conn: sqlite3.Connection, script: str) -> None:
     # executescript() would COMMIT the surrounding transaction, so run statements one by one.
@@ -254,3 +267,6 @@ def migrate(conn: sqlite3.Connection | None = None) -> None:
             _run(conn, V3)
         if version < 4:
             _run(conn, V4)
+        if version < 5:
+            _add_column(conn, "projects", "webdav", "INTEGER NOT NULL DEFAULT 0")
+            _run(conn, V5)

@@ -11,12 +11,14 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': { target: apiTarget, xfwd: true },
+      '/dav': { target: apiTarget, xfwd: true },
       '/healthz': { target: apiTarget }
     }
   },
   preview: {
     proxy: {
-      '/api': { target: apiTarget, xfwd: true }
+      '/api': { target: apiTarget, xfwd: true },
+      '/dav': { target: apiTarget, xfwd: true }
     }
   },
   test: {

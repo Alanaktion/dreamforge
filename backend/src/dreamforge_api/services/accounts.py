@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from ..models import (
+    AppPassword,
     Bookmark,
     Comment,
     Project,
@@ -105,13 +106,14 @@ def create_user(
 def set_password(
     db: Session, user_id: str, password: str, must_change_password: bool = False
 ) -> None:
-    """Sets a chosen password and signs the user out everywhere."""
+    """Sets a chosen password, signs the user out everywhere and revokes app passwords."""
     user = require_user(db, user_id)
     if len(password) < MIN_PASSWORD_LENGTH:
         raise AccountError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
     user.password_hash = hash_password(password)
     user.must_change_password = must_change_password
     db.add(user)
+    db.exec(delete(AppPassword).where(col(AppPassword.user_id) == user_id))
     _sign_out_everywhere(db, user_id)
     db.commit()
 
@@ -235,6 +237,7 @@ def delete_account(db: Session, user_id: str) -> None:
         (ProjectInvite, ProjectInvite.created_by),
         (ProjectMember, ProjectMember.user_id),
         (Comment, Comment.user_id),
+        (AppPassword, AppPassword.user_id),
     ):
         db.exec(delete(model).where(col(column) == user_id))
     db.delete(user)

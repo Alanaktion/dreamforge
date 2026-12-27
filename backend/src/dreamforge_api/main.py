@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlmodel import Session
 
 from .config import get_settings
+from .dav import WebDav
 from .db import UNSAFE_METHODS, get_engine
 from .migrate import migrate
 from .routers import (
@@ -35,12 +36,14 @@ from .routers import (
     timelines,
     transfer,
     trash,
+    webdav,
 )
 from .services import git_sync
 from .services.archives import remove_stale_snapshots, run_due_backups
 from .services.seed import seed
 from .services.sessions import purge_expired_sessions
 from .services.trash import purge_expired as purge_expired_trash
+from .services.webdav import purge_scratch
 from .spa import mount_spa
 from .storage import ConflictError, StorageError
 
@@ -56,6 +59,7 @@ def startup() -> None:
         purge_expired_sessions(db)
     _purge_trash()
     remove_stale_snapshots()
+    purge_scratch()
     settings = get_settings()
     print(
         f"DreamForge startup complete (database={settings.database_path}, "
@@ -81,6 +85,7 @@ async def _purge_daily() -> None:
         except Exception:  # keep the loop alive; try again tomorrow
             log.exception("Session purge failed")
         await asyncio.to_thread(_purge_trash)
+        await asyncio.to_thread(purge_scratch)
 
 
 async def _backup_loop() -> None:
@@ -162,6 +167,9 @@ def create_app() -> FastAPI:
             return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
         return await call_next(request)
 
+    # Outside the middleware above: it signs in and limits bodies its own way.
+    app.add_middleware(WebDav)
+
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, err: RequestValidationError):
         # FastAPI's default echoes each bad value back, which would repeat passwords in
@@ -195,6 +203,7 @@ def create_app() -> FastAPI:
         trash,
         transfer,
         git,
+        webdav,
     ):
         app.include_router(module.router, prefix="/api")
     app.include_router(health.router)  # /healthz, for existing container health checks
